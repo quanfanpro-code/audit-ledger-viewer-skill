@@ -1,0 +1,34 @@
+[
+  {
+    "query": "请用超级小账套帮我看3月份日记账。",
+    "should_trigger": true
+  },
+  {
+    "query": "清洗我刚导出的序时账Excel，准备导入。",
+    "should_trigger": false
+  },
+  {
+    "query": "这批.auditbook里每家有几个年度？",
+    "should_trigger": true
+  },
+  {
+    "query": "帮我把几份刚清洗的表批量建账并导入。",
+    "should_trigger": false
+  },
+  {
+    "query": "查查这本现成的小账里的凭证详情和原表行。",
+    "should_trigger": true
+  },
+  {
+    "query": "下载银行回单并与流水勾对。",
+    "should_trigger": false
+  },
+  {
+    "query": "在已经建好的桌面账套里只读核对几笔分录的原始工作表。",
+    "should_trigger": true
+  },
+  {
+    "query": "根据原始明细表出一份账龄分析表。",
+    "should_trigger": false
+  }
+]
