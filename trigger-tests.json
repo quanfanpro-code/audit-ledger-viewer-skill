@@ -30,5 +30,21 @@
   {
     "query": "根据原始明细表出一份账龄分析表。",
     "should_trigger": false
+  },
+  {
+    "query": "超级小账套的分录已核清，整理异常底稿并出 Excel。",
+    "should_trigger": true
+  },
+  {
+    "query": "查超级小账套并横向对比各账簿的余额。",
+    "should_trigger": true
+  },
+  {
+    "query": "美化普通 Excel 文件。",
+    "should_trigger": false
+  },
+  {
+    "query": "请批量导入建账。",
+    "should_trigger": false
   }
 ]

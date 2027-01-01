@@ -46,5 +46,59 @@
       "班福按年度筛取说明",
       "只读无保存"
     ]
+  },
+  {
+    "id": "excel-inline",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "把已核清的超级小账套退款分录整理成异常清单并出 Excel。",
+    "checks": [
+      "内嵌引擎 inline",
+      "无需 exe 或重查",
+      "保留归纳依据并回读"
+    ]
+  },
+  {
+    "id": "excel-cli",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "查甲账套六月红字序时账，已知有848行，请出 Excel。",
+    "checks": [
+      "cli 保留筛选",
+      "分页偏移为 0、512",
+      "回读核对848行"
+    ]
+  },
+  {
+    "id": "excel-mixed",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "把已核清的甲公司异常清单与乙账套同期明细合成集团核对表。乙账套打开失败。",
+    "checks": [
+      "compare 混合来源",
+      "甲保留，乙列失败原因",
+      "partial 不填零、不抵销"
+    ]
+  },
+  {
+    "id": "excel-empty",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "查超级小账套中的退款分录并导出 Excel，本次无命中。",
+    "checks": [
+      "不扩大范围",
+      "不生成文件"
+    ]
+  },
+  {
+    "id": "excel-original",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "把账套内嵌的原表 Excel 原样另存，并单独留存完整账套副本和原始 CSV。",
+    "checks": [
+      "exportOriginal、pack、export 分别调用",
+      "不送入美化引擎",
+      "核实用户指定的新路径"
+    ]
   }
 ]

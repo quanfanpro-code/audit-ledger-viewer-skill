@@ -1,0 +1,989 @@
+diff --git a/tests/测试验收.py b/tests/测试验收.py
+new file mode 100644
+--- /dev/null
++++ b/tests/测试验收.py
+@@ -0,0 +1,377 @@
++"""阶段五独立验收，全部使用合成资料。"""
++import json
++import subprocess
++import unittest
++from decimal import Decimal
++from pathlib import Path
++from unittest.mock import patch
++from xml.etree import ElementTree as ET
++from zipfile import ZipFile
++
++from scripts import 查账表格导出 as m
++from tests.样本 import 请求, 帮助, 响应
++from tests.测试规划 import 公式请求, 规划
++from tests.测试取数 import 混合
++
++
++def 对比():
++    q = 请求()
++    a = q['sources'][0]
++    a['rows'] = [['001','甲',100]]
++    q['sources'].append(a | dict(id='b',meta=a['meta'] | dict(org='乙公司'),rows=[['001','乙',-80]]))
++    q['mode'] = 'compare'
++    q['sheets'][0].update(kind='comparison',sources=['a','b'],matchKeys=['code'])
++    return q
++
++
++class 验收(unittest.TestCase):
++    def test_隐藏级次也不能重复加总(self):
++        q = 公式请求()
++        s,sh = q['sources'][0],q['sheets'][0]
++        s['columns'][0].update(key='level',label='科目级次')
++        s['rows'] = [['1','父',100],['2','子',40],['2','子',60]]
++        sh.update(columns=s['columns'][1:],calculations=sh['calculations'][2:3])
++        self.assertEqual(m.执行导出(q)['status'],'error')
++
++    def test_横向对比不得漏列却报告写入(self):
++        q = 对比()
++        q['sheets'][0]['columns'] = [q['sources'][0]['columns'][2] | dict(source='a')]
++        self.assertEqual(m.执行导出(q)['status'],'error')
++
++    def test_摘要有可核金额和差异(self):
++        q = 对比()
++        out = m.执行导出(q)
++        self.assertTrue(out['verified'])
++        with ZipFile(out['file']) as z:
++            sheet = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
++        text = ''.join(sheet.itertext())
++        for word in ('金额','差异','100','-80'):
++            self.assertIn(word,text)
++
++    def test_超限静态合计保留全部小数(self):
++        q = 公式请求()
++        q['sources'][0]['rows'][0][2] = '1e50'
++        q['sources'][0]['rows'][1][2] = '0.0001'
++        f = 规划(q)['sheets'][0]['formulas'][0]
++        self.assertEqual(f['value'],Decimal('1'+'0'*50+'.0001'))
++        self.assertFalse(f['expr'])
++
++    def test_精度超出显示范围有提示(self):
++        q = 请求()
++        q['sources'][0]['rows'][0][2] = '0.00001'
++        self.assertTrue(any('四位' in x for x in 规划(q)['sheets'][0]['notes']))
++
++    def test_重复展示仍能核验合计(self):
++        q = 公式请求()
++        q['sheets'].insert(0,dict(name='原始行',kind='detail',sources=['a']))
++        out = m.执行导出(q)
++        self.assertTrue(out['verified'],out)
++        self.assertEqual(out['items'][0]['written'],3)
++
++    def test_回读不信任规划中差额的错误引用(self):
++        q = 公式请求()
++        records = [m.规范直传(q['sources'][0])]
++        plan = m.规划工作簿(q,records)
++        plan['sheets'][0]['formulas'][3]['expr'] = 'B7-B7'
++        target = Path(q['target'])
++        m.写入工作簿(plan,target)
++        with self.assertRaises(ValueError):
++            m.只读核验(target,records,plan)
++
++    def test_回读校验关系类型及工作簿兼容前缀(self):
++        q = 请求()
++        records = [m.规范直传(q['sources'][0])]
++        plan = m.规划工作簿(q,records)
++        target = Path(q['target'])
++        m.写入工作簿(plan,target)
++        for key,old,new in [
++            ('xl/_rels/workbook.xml.rels',b'/worksheet"',b'/invalid"'),
++            ('xl/workbook.xml',b'<workbook ',b'<workbook xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x14" ')]:
++            bad = Path(请求()['target'])
++            with ZipFile(target) as z, ZipFile(bad,'x') as w:
++                self.assertIn(old,z.read(key))
++                for n in z.namelist():
++                    data = z.read(n)
++                    w.writestr(n,data.replace(old,new,1) if n==key else data)
++            with self.subTest(key=key), self.assertRaises(ValueError):
++                m.只读核验(bad,records,plan)
++
++    def test_超时保留独立直传并脱敏(self):
++        with patch.object(m,'检查程序',return_value=帮助),patch('subprocess.run',side_effect=subprocess.TimeoutExpired('敏感信息',1)):
++            try:
++                out = m.执行导出(混合())
++            except subprocess.TimeoutExpired:
++                self.fail('超时异常未转为部分完成')
++        self.assertEqual((out['status'],out['verified']),('partial',True))
++        self.assertNotIn('敏感信息',str(out))
++        self.assertIn('超时',out['items'][1]['reason'])
++
++    def test_无效期间不回显原始内容(self):
++        def run(exe,p):
++            code,obj = 响应(p,3)
++            obj['books'][0]['results'][0]['data']['start'] = '敏感信息'
++            return code,obj
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=run):
++            out = m.执行导出(混合())
++        self.assertEqual(out['status'],'partial')
++        self.assertNotIn('敏感信息',json.dumps(out,ensure_ascii=False))
++
++    def test_无效选区不得扩成全部明细(self):
++        q = 混合()
++        q['sources'][1]['rects'] = [[0,0,0,0]]
++        with self.assertRaises(ValueError):
++            m.校验请求(q)
++
++    def test_独占创建瞬间发生重名(self):
++        q = 请求()
++        target = Path(q['target'])
++        original = Path.open
++        def raced(path,mode='r',*args,**kwargs):
++            if path == target and mode=='xb':
++                with original(path,'xb') as f:
++                    f.write(b'keep')
++            return original(path,mode,*args,**kwargs)
++        with patch.object(Path,'open',raced):
++            out = m.执行导出(q)
++        self.assertEqual(out['status'],'error')
++        self.assertEqual(target.read_bytes(),b'keep')
++
++    def test_写盘中断报告已出现的目标(self):
++        q = 请求()
++        def broken(src,dst,length):
++            dst.write(b'partial')
++            raise OSError('模拟空间不足')
++        with patch.object(m,'copyfileobj',broken):
++            out = m.执行导出(q)
++        self.assertEqual((out['status'],out['file']),('error',None))
++        self.assertIn(q['target'],out['items'][-1]['reason'])
++
++    def test_直连明细保留行和凭证标识(self):
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=lambda exe,p:响应(p,3)):
++            out = m.执行导出(混合())
++        self.assertTrue(out['verified'])
++        with ZipFile(out['file']) as z:
++            sheet = ET.fromstring(z.read('xl/worksheets/sheet3.xml'))
++        text = ''.join(sheet.itertext())
++        self.assertIn('凭证1',text)
++        self.assertIn('行标识',text)
++
++    def test_摘要不照抄错误计划(self):
++        q = 对比()
++        records = [m.规范直传(s) for s in q['sources']]
++        plan = m.规划工作簿(q,records)
++        rows = plan['sheets'][0]['rows']
++        rows[0] = rows[0][:2]+('failed',)+rows[0][3:]
++        target = Path(q['target'])
++        m.写入工作簿(plan,target)
++        with self.assertRaises(ValueError):
++            m.只读核验(target,records,plan)
++
++    def test_多账金额须有归属且不可混加(self):
++        for omit in (True,False):
++            q = 请求()
++            q['mode'] = 'compare'
++            a = q['sources'][0]
++            a['meta'] = dict(books=[dict(key=k,org=k,book='账',period='202606',basis='余额') for k in '甲乙'],
++                             basis='余额',filter='全部',unit='元')
++            a['columns'][2]['bookKey'] = '甲'
++            a['columns'].append(dict(key='b',label='余额',type='amount'))
++            a['rows'][0].append(80)
++            if not omit:
++                a['columns'][-1]['bookKey'] = '乙'
++                q['sheets'][0]['calculations'] = [dict(id='sum',op='total',label='合计',
++                    inputs=[dict(source='a',key=k) for k in ('amt','b')])]
++            with self.subTest(omit=omit):
++                self.assertEqual(m.执行导出(q)['status'],'error')
++
++    def test_15位和结果进位(self):
++        q = 公式请求()
++        q['sources'][0]['rows'][0][2] = '999999999999999'
++        out = m.执行导出(q)
++        self.assertTrue(out['verified'])
++        with ZipFile(out['file']) as z:
++            p = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
++        self.assertEqual(p.findtext(".//{*}c[@r='C3']/{*}v"),'999999999999999')
++        self.assertIsNone(p.find(".//{*}c[@r='B7']/{*}f"))
++        self.assertEqual(''.join(p.find(".//{*}c[@r='B7']").itertext()),'1000000000000059')
++
++    def test_实际期间不容越界(self):
++        q = 混合()
++        q['sources'][1]['steps'][0]['a']['q'].update({'from':202701,'to':202701})
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=lambda exe,p:响应(p,3)):
++            out = m.执行导出(q)
++        self.assertEqual(out['status'],'partial')
++
++    def test_无效公式先于查账拒绝(self):
++        q = 混合()
++        q['sheets'][0]['calculations'] = [dict(id='x',label='差额',op='difference',inputs=[dict(calc='x')]*2)]
++        with self.assertRaises(ValueError):
++            m.校验请求(q)
++
++    def test_缺项失败不声称实取零行(self):
++        a = 请求()['sources'][0]
++        self.assertIsNone(m.规范直传(a | dict(rows=[],status='missing',reason='缺表'))['read'])
++
++    def test_错误跨账范围与选择键保护(self):
++        q = 对比()
++        q['sources'][1]['meta']['filter'] = '仅红字'
++        self.assertEqual(len(规划(q)['sheets']),3)
++
++    def test_一致行数下核验横向来源定位(self):
++        q = 对比()
++        records = [m.规范直传(s) for s in q['sources']]
++        plan = m.规划工作簿(q,records)
++        page = plan['sheets'][1]
++        page['columns'][-1]['label'] = '误归甲公司'
++        target = Path(q['target'])
++        m.写入工作簿(plan,target)
++        with self.assertRaises(ValueError):
++            m.只读核验(target,records,plan)
++
++    def test_超限字面原值保留(self):
++        q = 请求()
++        q['sources'][0]['rows'][0][2] = '+001234567890123456.00'
++        out = m.执行导出(q)
++        self.assertTrue(out['verified'])
++        with ZipFile(out['file']) as z:
++            p = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
++        self.assertEqual(''.join(p.find(".//{*}c[@r='C3']").itertext()),'+001234567890123456.00')
++
++    def test_借贷核对不能隐藏不同明细类型(self):
++        q = 混合()
++        q['sheets'][1]['calculations'] = [dict(id='a',op='total',label='合计',inputs=[dict(source='b',key='dr')])]
++        def run(exe,p):
++            rc,obj = 响应(p,3)
++            for step in obj['books'][0]['results']:
++                if step['op']=='page':
++                    step['data']['rows'][0]['rowKind'] = 'subtotal'
++            return rc,obj
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=run):
++            out = m.执行导出(q)
++        self.assertNotEqual(out['status'],'ok')
++
++    def test_期间缺失不能按请求伪造(self):
++        q = 混合()
++        q['sources'][1]['steps'][0]['a']['q'].update({'from':202601,'to':202606})
++        def run(exe,p):
++            rc,obj = 响应(p,3)
++            obj['books'][0]['results'][0]['data'].pop('start')
++            return rc,obj
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=run):
++            out = m.执行导出(q)
++        self.assertEqual(out['status'],'partial')
++
++    def test_零分母后再引用不静默归零(self):
++        q = 公式请求()
++        q['sources'][0]['rows'][2][2] = '0'
++        f = 规划(q)['sheets'][0]['formulas'][4]
++        self.assertEqual(f['value'],'无法计算')
++        self.assertIn('COUNT(',f['expr'])
++
++    def test_文件有效前缀的作用域(self):
++        q = 请求()
++        records = [m.规范直传(q['sources'][0])]
++        plan = m.规划工作簿(q,records)
++        path,bad = Path(q['target']),Path(请求()['target'])
++        m.写入工作簿(plan,path)
++        with ZipFile(path) as z, ZipFile(bad,'x') as w:
++            for n in z.namelist():
++                data = z.read(n)
++                if n=='xl/worksheets/sheet1.xml':
++                    data = data.replace(b'<sheetPr>',b'<sheetPr xmlns:test="urn:example">')
++                    data = data.replace(b'<sheetData>',b'<sheetData xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="test">')
++                w.writestr(n,data)
++        with self.assertRaises(ValueError):
++            m.只读核验(bad,records,plan)
++
++    def test_页失败指出具体步骤(self):
++        def run(exe,p):
++            rc,obj = 响应(p,3)
++            for step in obj['books'][0]['results']:
++                if step['op']=='page':
++                    step.update(ok=False,error='模拟敏感信息')
++            return rc,obj
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=run):
++            out = m.执行导出(混合())
++        self.assertEqual(out['items'][1]['stage'],'page')
++        self.assertNotIn('模拟敏感信息',str(out))
++
++    def test_子进程都有超时上限(self):
++        with patch('subprocess.run',return_value=subprocess.CompletedProcess([],0,b'{}')) as run:
++            m.调用主程序(Path('测试程序'),{})
++        self.assertGreater(run.call_args.kwargs.get('timeout',0),0)
++
++    def test_压缩失败有结构化状态(self):
++        from zipfile import LargeZipFile
++        with patch.object(m,'写入工作簿',side_effect=LargeZipFile('模拟容量不足')):
++            try:
++                out = m.执行导出(请求())
++            except LargeZipFile:
++                self.fail('大文件异常穿透管道')
++        self.assertEqual((out['status'],out['file']),('error',None))
++
++    def test_格式化错误不泄漏(self):
++        with patch.object(m,'只读核验',side_effect=ValueError('敏感原值')):
++            out = m.执行导出(请求())
++        self.assertNotIn('敏感原值',str(out))
++
++    def test_同一金额列与数量列不得混加(self):
++        q = 公式请求()
++        a,sh = q['sources'][0],q['sheets'][0]
++        a['columns'].append(dict(key='qty',type='quantity',label='数量'))
++        for row in a['rows']:
++            row.append('1')
++        sh['calculations'] = [dict(id='a',op='total',label='合计',inputs=[dict(source='a',key=k) for k in ('amt','qty')])]
++        self.assertEqual(m.执行导出(q)['status'],'error')
++
++    def test_分组引用不能跨账套被误算(self):
++        q = 公式请求()
++        a = q['sources'][0]
++        a['columns'][0].update(type='text',key='bookKey')
++        a['meta'] = dict(books=[dict(key=k,org=k,book='账',period='202606',basis='余额') for k in '甲乙'],
++                         basis='余额',filter='全部',unit='元')
++        q['mode'] = 'compare'
++        a['rows'] = [['甲','项目',100],['乙','项目',-80]]
++        q['sheets'][0]['calculations'] = [dict(id='a',op='total',label='合计',
++                                                inputs=[dict(source='a',key='amt',group={'bookKey':'甲'})])]
++        f = 规划(q)['sheets'][-1]['formulas'][0]
++        self.assertEqual(f['value'],100)
++
++    def test_回读核对内容类型(self):
++        q = 请求()
++        records = [m.规范直传(q['sources'][0])]
++        plan = m.规划工作簿(q,records)
++        path,bad = Path(q['target']),Path(请求()['target'])
++        m.写入工作簿(plan,path)
++        with ZipFile(path) as z, ZipFile(bad,'x') as w:
++            for n in z.namelist():
++                data = z.read(n)
++                if n=='[Content_Types].xml':
++                    self.assertIn(b'spreadsheetml.worksheet+xml',data)
++                    data = data.replace(b'spreadsheetml.worksheet+xml',b'unknown+xml')
++                w.writestr(n,data)
++        with self.assertRaises(ValueError):
++            m.只读核验(bad,records,plan)
++
++    def test_原始数值超限后占比静态结果(self):
++        q = 公式请求()
++        q['sources'][0]['rows'][0][2] = '1234567890123456'
++        f = 规划(q)['sheets'][0]['formulas']
++        self.assertFalse(f[5]['expr'])
++        self.assertNotEqual(f[5]['value'],1)
++
++    def test_单次跨页选区保留列限制(self):
++        q = 混合()
++        q['sources'][1].update(scope='selection',rects=[[511,0,512,0]])
++        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=lambda exe,p:响应(p,848)):
++            out = m.执行导出(q)
++        self.assertTrue(out['verified'])
++        self.assertEqual(out['items'][1]['written'],2)
++        with ZipFile(out['file']) as z:
++            p = ET.fromstring(z.read('xl/worksheets/sheet3.xml'))
++        self.assertEqual(p.find('{*}autoFilter').get('ref'),'A2:A4')
++        self.assertNotIn('重复内容',''.join(p.itertext()))
++
++    def test_无效数值范围和显示尾零(self):
++        self.assertFalse(m.超限(Decimal('1.00000000000000000000e-8')))
++        self.assertTrue(m.超限(Decimal('1e-308')))
+diff --git a/scripts/查账表格导出.py b/scripts/查账表格导出.py
+--- a/scripts/查账表格导出.py
++++ b/scripts/查账表格导出.py
+@@ -15,7 +15,7 @@
+ from xml.etree import ElementTree as ET
+ from xml.parsers import expat
+ from xml.sax.saxutils import escape, quoteattr
+-from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
++from zipfile import ZIP_DEFLATED, BadZipFile, LargeZipFile, ZipFile
+ 
+ 文本类型 = {'code', 'text', 'date'}
+ 数字类型 = {'amount', 'quantity', 'price', 'ratio'}
+@@ -26,9 +26,27 @@
+              'voucherCatalog original history accountNames multiDimAccounts'.split())
+ 
+ 
++class 核对错误(ValueError):
++    """仅包含可对外显示的核对提示。"""
++    def __init__(self, message, stage='cli'):
++        super().__init__(message)
++        self.stage = stage
++
++
+ def 要求(ok, msg):
+     if not ok:
+-        raise ValueError(msg)
++        raise 核对错误(msg)
++
++
++class 保真金额(Decimal):
++    """保留超限十进制字符串中的正号、前导零和指数写法。"""
++    def __new__(cls, raw):
++        value = super().__new__(cls, raw)
++        value.raw = raw
++        return value
++
++    def __str__(self):
++        return self.raw
+ 
+ 
+ def 字段(obj, required, optional=''):
+@@ -82,6 +100,8 @@
+             books[b['key']] = b
+         要求(books and ('bookKey' in keys) != any('bookKey' in c for c in cols), '跨账归属不清')
+     for col in cols:
++        if multi and 'bookKey' not in keys and col['type'] in 数字类型:
++            要求('bookKey' in col, '跨账数字列缺少归属')
+         要求('bookKey' not in col or col['bookKey'] in books, '未登记列来源')
+     n = len(raw)
+     state = src.get('status', 'ok' if n else 'empty')
+@@ -102,8 +122,11 @@
+         for num, v in zip(numeric, row):
+             if num and v is not None and v != '':
+                 要求(type(v) in (int, Decimal) or isinstance(v, str) and 十进制.fullmatch(v), '数字格式错误')
++                original = v
+                 v = Decimal(v)
+                 要求(v.is_finite(), '非有限数')
++                if isinstance(original,str) and str(v)!=original and 超限(v):
++                    v = 保真金额(original)
+             else:
+                 要求(v is None or isinstance(v, str), '文本必须是字符串')
+             values.append(v)
+@@ -111,7 +134,7 @@
+     if known and n != expected:
+         state, reason, rows = 'failed', '提交行数与预计不符', []
+     return dict(id=src['id'], type='inline', meta=meta, columns=cols, rows=rows, state=state,
+-                expected=expected, read=n, reason=reason, stage='inline',
++                expected=expected, read=n if known else None, reason=reason, stage='inline',
+                 check='按提交行数核对' if 'expected' not in src and known else '')
+ 
+ 
+@@ -126,6 +149,7 @@
+     target = Path(req['target'])
+     要求(target.is_absolute() and len(target.drive) == 2 and target.suffix.lower() == '.xlsx', '目标须为本地 xlsx 绝对路径')
+     ids, books, paths, used = set(), set(), set(), set()
++    要求(isinstance(req['sources'],list) and isinstance(req['sheets'],list),'来源与表格须为数组')
+     for s in req['sources']:
+         sid = s.get('id')
+         要求(非空(sid) and sid not in ids, '来源标识重复或为空')
+@@ -147,7 +171,9 @@
+                 字段(step, 'op', 'a')
+                 要求(step['op'] in 只读操作 and isinstance(step.get('a', {}), dict), '只允许查账步骤')
+             if s['scope'] == 'selection':
+-                要求(s.get('rects'), '缺少选区')
++                要求(isinstance(s.get('rects'),list) and s['rects'], '缺少选区')
++            else:
++                要求('rects' not in s, '选区与取数范围冲突')
+             for rect in s.get('rects', []):
+                 要求(len(rect) == 4 and all(type(i) is int and i >= 0 for i in rect)
+                    and rect[0] <= rect[2] and rect[1] <= rect[3], '选区无效')
+@@ -162,6 +188,32 @@
+         used.update(refs)
+         if 'columns' in sh:
+             列定义(sh['columns'], 'source')
++            pairs = [(c.get('source'),c['key']) for c in sh['columns']]
++            要求(len(pairs)==len(set(pairs)) and all(sid is None or sid in refs for sid,k in pairs),'列引用重复或无效')
++            if len(refs)>1:
++                keys = sh.get('matchKeys',[])
++                owners = [sid for sid,k in pairs if k not in keys]
++                要求(set(owners)==set(refs),'比较列未覆盖全部来源')
++        if 'matchKeys' in sh:
++            keys = sh['matchKeys']
++            要求(isinstance(keys,list) and keys and all(map(非空,keys)) and len(set(keys))==len(keys),'对齐键无效')
++        seen = set()
++        要求(isinstance(sh.get('calculations',[]),list),'计算项必须为数组')
++        for calc in sh.get('calculations',[]):
++            字段(calc,'id op inputs label')
++            args = calc['inputs']
++            要求(非空(calc['id']) and calc['id'] not in seen and 非空(calc['label']) and
++               isinstance(args,list) and args,'计算定义不完整')
++            要求(calc['op'] in ('subtotal','total') or
++               calc['op'] in ('difference','changeRate','share') and len(args)==2,'计算类型或参数个数错误')
++            for arg in args:
++                if 'calc' in arg:
++                    字段(arg,'calc')
++                    要求(arg['calc'] in seen,'计算引用缺失或循环')
++                else:
++                    字段(arg,'source key','group')
++                    要求(arg['source'] in refs and 非空(arg['key']) and isinstance(arg.get('group',{}),dict),'计算来源无效')
++            seen.add(calc['id'])
+     要求(ids and ids == used, '来源引用不完整')
+     return records
+ 
+@@ -193,9 +245,10 @@
+ def 超限(v):
+     if not isinstance(v, Decimal) or not v:
+         return False
+-    t = str(v).lstrip('-')
++    t = Decimal.__str__(v).lstrip('-')
+     if 'E' in t:
+-        return not -307 <= v.adjusted() <= 14 or len(v.as_tuple().digits) > 15
++        mantissa = t.partition('E')[0].replace('.','').rstrip('0')
++        return not -307 <= v.adjusted() <= 14 or len(mantissa)>15
+     if '.' in t:
+         t = t.rstrip('0').replace('.', '')
+     return len(t.lstrip('0')) > 15
+@@ -247,7 +300,9 @@
+ 
+ def _并列(records, sh):
+     match = sh.get('matchKeys')
+-    if not match or len({(s['meta']['basis'], s['meta']['unit'], s['meta'].get('period')) for s in records}) != 1:
++    if not match or any('books' in s['meta'] for s in records) or len({
++        tuple(s['meta'][k] for k in ('basis','unit','period','filter')) for s in records
++    }) != 1:
+         return None
+     order, data, defs = {}, {}, {}
+     for s in records:
+@@ -264,6 +319,7 @@
+         data[s['id']] = mapping
+         defs[s['id']] = bykey
+     first = records[0]['id']
++    要求(all(d[k]['type']==defs[first][k]['type'] for d in defs.values() for k in match),'对齐键类型不一致')
+     out = [defs[first][k] for k in match]
+     picks = []
+     labels = {s['id']:_归属(s['meta']) for s in records}
+@@ -274,6 +330,7 @@
+         要求(c['type'] == defs[sid][key]['type'], '对比列类型不一致')
+         out.append(c | dict(key=sid+'.'+key, label=labels[sid]+'｜'+c['label']))
+         picks.append((data[sid], list(defs[sid]).index(key)))
++    要求(len({c['key'] for c in out})==len(out),'并列列键冲突')
+     return out, [k + tuple(d[k][j] if k in d else None for d,j in picks) for k in order]
+ 
+ 
+@@ -303,8 +360,8 @@
+     p = pages[-1]
+     keys = [c['key'] for c in p['columns']]
+     row0 = p['headerRow'] + p['count'] + 1
+-    boundaries = [j for j,c in enumerate(p['columns'])
+-                  if c['key'] in ('level','accountLevel','bookKey','basis','scope','unit')
++    boundaries = [j for j,c in enumerate(record['columns'])
++                  if c['key'] in ('level','accountLevel','bookKey','basis','scope','unit','rowKind','period')
+                   or c['label'] in ('科目级次','科目层级','口径','金额单位','账簿')]
+     for calc in calcs:
+         字段(calc, 'id op inputs label')
+@@ -329,8 +386,9 @@
+                 j = keys.index(inp['key'])
+                 typ = p['columns'][j]['type']
+                 要求(typ in (('amount','quantity') if adding else 数字类型), '该字段不可加总')
+-                group = [(keys.index(k),v) for k,v in inp.get('group',{}).items()]
+-                idx = [i for i,row in enumerate(record['rows']) if all(row[k] == v for k,v in group)]
++                original = [c['key'] for c in record['columns']]
++                group = [(original.index(k),v) for k,v in inp.get('group',{}).items()]
++                idx = [i for i,row in enumerate(record['原行']) if all(row[k] == v for k,v in group)]
+                 要求(adding or len(idx) <= 1, '计算输入须为单值')
+                 ids = {(i,j) for i in idx}
+                 refs.extend(_连续引用(pages, idx, 列名(j+1)))
+@@ -340,8 +398,12 @@
+             要求(not adding or seen.isdisjoint(ids), '计算范围重叠')
+             seen.update(ids)
+         if adding:
++            要求(len({p['columns'][j].get('bookKey') for _,j in seen})<=1,'不可混加不同账簿列')
++            要求(len({p['columns'][j]['type'] for _,j in seen})<=1,'不可混加数量与金额')
++            if record.get('rowKinds'):
++                要求(len({record['rowKinds'][i] for i,_ in seen})<=1,'不可混加不同类型的明细与汇总')
+             for k in boundaries:
+-                要求(len({record['rows'][i][k] for i,_ in seen}) <= 1, '不可跨级次、账簿或口径直接加总')
++                要求(len({record['原行'][i][k] for i,_ in seen}) <= 1, '不可跨级次、账簿或口径直接加总')
+         static |= any(超限(v) for v in vals)
+         expr = ''
+         if not vals or any(not isinstance(v,Decimal) for v in vals):
+@@ -369,6 +431,18 @@
+     return out
+ 
+ 
++def _运算精度(rows):
++    # 取全部输入的最大整数位和最大小数位，分别覆盖跨数量级抵销及累计进位。
++    whole = scale = 0
++    for row in rows:
++        for v in row:
++            if isinstance(v,Decimal) and v:
++                whole = max(whole,v.adjusted()+1)
++                scale = max(scale,-v.as_tuple().exponent)
++    要求(whole+scale<=32767,'精确结果超过单元格容量')
++    return max(50,whole+scale+len(str(len(rows)))+2)
++
++
+ def _布局(sh, cols, rows, caption, notes, taken, source=None):
+     要求(0 < len(cols) <= 16384, '工作表列数越界')
+     heads = [x for x in (sh.get('title'), sh.get('subtitle'), caption) if x]
+@@ -386,9 +460,11 @@
+                 if 超限(v):
+                     count += 1
+                     first = first or i+1
+-                if places < 4 and v and v.as_tuple().exponent < -places:
+-                    places = min(4,max(places,-v.normalize().as_tuple().exponent))
+-        decimals[c['key']] = places
++                if places <= 4 and v and v.as_tuple().exponent < -places:
++                    places = max(places,-v.normalize().as_tuple().exponent)
++        if places>4 and c['type']=='amount':
++            notes.append(c['label']+'含超过四位小数的金额，显示四位，原值保留')
++        decimals[c['key']] = min(4,places)
+         if count:
+             notes.append(f"{c['label']}有{count}项超过15位有效数字或数值范围，首项明细序号{first}，以文本保真，勿直接求和")
+     pages = []
+@@ -400,13 +476,32 @@
+         start += n
+     if calcs:
+         with localcontext() as ctx:
+-            ctx.prec = max(50, max((len(str(v)) for row in rows for v in row if isinstance(v, Decimal)),default=0)+20)
+-            formulas = _计算(calcs,pages,dict(id=source['id'],rows=rows))
++            ctx.prec = _运算精度(rows)
++            formulas = _计算(calcs,pages,source | dict(原行=source['rows'],rows=rows))
+         pages[-1]['formulas'] = formulas
+         if any(not f['expr'] for f in formulas):
+             notes.append('无公式项为静态核对值或依据不足，不随编辑更新')
+     pages[-1]['notes'] = notes
+     return pages
++
++
++def _核对行(s, names):
++    meta = s['meta']
++    amounts = s.get('totals',[])
++    if s['state']=='ok' and s['read']==1 and not amounts:
++        amounts = [c['label']+'='+str(v) for c,v in zip(s['columns'],s['rows'][0])
++                   if c['type']=='amount' and isinstance(v,Decimal)]
++    known = s['expected'] is not None and s['read'] is not None
++    diff = s['read']-s['expected'] if known else '未知'
++    reason = s['reason'] or s.get('check','')
++    if s['state']=='empty':
++        reason = '无匹配行，未执行后续取数和导出'
++    if s['state']=='failed':
++        reason += '，后续处理未执行'
++    row = (s['id'],_说明(meta),s['state'],s['expected'],s['read'],s['read'] if names else 0,
++           s['stage'],reason,'、'.join(names),diff,'，'.join(amounts) or '无独立可加依据',
++           '与查询汇总一致' if s.get('totals') else '无独立汇总可比',meta.get('trace',''))
++    return tuple(str(v) if v is not None else '未知' for v in row)
+ 
+ 
+ def 规划工作簿(req: dict, records: list[dict]) -> dict:
+@@ -451,13 +546,9 @@
+                 links[member['id']].extend(p['name'] for p in batch)
+             pages.extend(batch)
+     if summary:
+-        labels = ['来源','口径','结果','预计','实取','写入','步骤','说明','工作表']
++        labels = ['来源','口径','结果','预计','实取','写入','步骤','说明','工作表','行数差异','可核金额','金额差异','定位依据']
+         cols = [dict(key=str(i),label=k,type='text') for i,k in enumerate(labels)]
+-        rows = []
+-        for s,i in zip(records,items):
+-            row = (s['id'],_说明(s['meta']),s['state'],i['expected'],i['read'],i['written'],
+-                   s['stage'],s['reason'] or s.get('check',''), '、'.join(links[s['id']]))
+-            rows.append(tuple(str(v) if v is not None else '未知' for v in row))
++        rows = [_核对行(s,links[s['id']]) for s in records]
+         head = '部分完成' if status=='partial' else '核对摘要'
+         pages = _布局(dict(name=title),cols,rows,head+'｜单位、账簿、期间、筛选、口径、金额单位见各来源',[],set())+pages
+     return dict(status=status, sheets=pages, items=items)
+@@ -712,8 +803,12 @@
+                        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                        f'<Default Extension="xml" ContentType="application/xml"/>{declarations}</Types>')
+         data.seek(0)
+-        with target.open('xb') as out:
+-            copyfileobj(data,out,length=批量)
++        out = target.open('xb')
++        try:
++            with out:
++                copyfileobj(data,out,length=批量)
++        except (OSError,KeyboardInterrupt) as exc:
++            raise 核对错误('写入中断，未通过核验的目标 '+str(target)) from exc
+ 
+ 
+ # 回读独立解析文件，不使用写入端的 XML 拼装函数。
+@@ -721,7 +816,7 @@
+ 范围格式 = re.compile(r"(?:(?:'((?:[^']|'')+)')!)?([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?")
+ 
+ 
+-def _核计算(p, pages, origin):
++def _核计算(p, pages, origin, source):
+     # 从来源和分组条件重建参与计算的单元格，不调用公式生成器。
+     history = {}
+     expected = []
+@@ -736,12 +831,14 @@
+                 values.append(v)
+                 continue
+             j = keys.index(arg['key'])
++            positions = {c['key']:i for i,c in enumerate(source['columns'])}
+             group = arg.get('group', {})
+             before = len(values)
+             for part in pages:
+                 for i in range(part['count']):
+                     row = origin[part['start']+i]
+-                    if all(row[keys.index(k)] == val for k,val in group.items()):
++                    raw = source['rows'][part['start']+i]
++                    if all(raw[positions[k]] == val for k,val in group.items()):
+                         addr = 列名(j+1)+str(part['headerRow']+1+i)
+                         refs.append((part['name'],addr))
+                         values.append(row[j])
+@@ -757,14 +854,23 @@
+             if expr:
+                 actual = []
+                 要求(expr.startswith('SUM(') and expr.endswith(')'),err)
+-                for match in 范围格式.finditer(expr[4:-1]):
++                pos = 4
++                while pos < len(expr)-1:
++                    match = 范围格式.match(expr,pos)
++                    要求(match and expr[match.end()] in ',)',err)
++                    pos = match.end()+1
+                     name,col,first,lastcol,last = match.groups()
+                     要求(lastcol in (None,col) and int(last or first)<=1048576,err)
+                     name = name.replace("''","'") if name else p['name']
+                     actual.extend((name,col+str(i)) for i in range(int(first),int(last or first)+1))
+-                要求(actual == refs,err)
++                要求(pos==len(expr) and actual==refs and len(set(actual))==len(actual),err)
+         else:
+             a,b = values
++            if expr:
++                x,y = [addr if tab==p['name'] else 引用表(tab)+addr for tab,addr in refs]
++                num = f'({x}-{y})' if op=='changeRate' else x
++                want = f'{x}-{y}' if op=='difference' else f'IF(OR(COUNT({x},{y})<2,{y}=0),"无法计算",{num}/{y})'
++                要求(expr==want,err)
+             if op=='difference':
+                 result = a-b
+             elif not b:
+@@ -795,16 +901,23 @@
+             else:
+                 _, rows = _单表(src,p['columns'])
+         else:
+-            _,rows = _并列(sources,sh)
++            cols,rows = _并列(sources,sh)
++            要求(cols==p['columns'],p['name']+' 对比列归属不符')
++            要求(sum(part['count'] for part in pages if part.get('request') is sh)==len(rows),
++               p['name']+' 对比明细范围不符')
++    else:
++        rows = [_核对行(src,[part['name'] for part in pages if sid in part.get('members',[])])
++                for sid,src in records.items()]
++        要求(len(rows)==sum(part['count'] for part in pages if 'members' not in part),'说明页来源数量不符')
+     for i in range(p['start'],p['start']+p['count']):
+         yield rows[i], ''
+     if p['formulas'] or p['notes']:
+         yield (), ''
+     if p['formulas']:
+-        parts = [part for part in pages if part['rows'] is p['rows']]
++        parts = [part for part in pages if part.get('request') is p['request'] and part['members']==p['members']]
+         with localcontext() as ctx:
+-            ctx.prec = max(50,max((len(str(v)) for row in rows for v in row if isinstance(v,Decimal)),default=0)+20)
+-            for label,val,expr in _核计算(p, parts, rows):
++            ctx.prec = _运算精度(rows)
++            for label,val,expr in _核计算(p, parts, rows, src):
+                 yield (label,val if expr else str(val)),expr
+     for note in p['notes']:
+         yield (note,), ''
+@@ -820,6 +933,11 @@
+     reading = None
+     texts, values, formulas = [], [], []
+     namespaces = {}
++    def 声明(name, uri):
++        namespaces[name] = namespaces.get(name,0)+1
++
++    def 结束声明(name):
++        namespaces[name] -= 1
+     location = p['name']
+     checked = 0
+ 
+@@ -848,10 +966,8 @@
+             reading = values
+         elif tag==prefix+'f':
+             reading = formulas
+-        elif tag==prefix+'worksheet':
+-            for k,v in attrs.items():
+-                if k.endswith('}Ignorable'):
+-                    要求(all(n in namespaces for n in v.split()),location+' 未声明扩展前缀')
++        if 兼容前缀 in attrs:
++            要求(all(namespaces.get(n) for n in attrs[兼容前缀].split()),location+' 未声明扩展前缀')
+ 
+     def 字符(s):
+         if reading is not None:
+@@ -882,15 +998,30 @@
+ 
+     parser.StartDoctypeDeclHandler = 禁用
+     parser.ExternalEntityRefHandler = 禁用
+-    parser.StartNamespaceDeclHandler = namespaces.__setitem__
++    parser.StartNamespaceDeclHandler = 声明
++    parser.EndNamespaceDeclHandler = 结束声明
+     parser.StartElementHandler = 开始
+     parser.EndElementHandler = 结束
+     parser.CharacterDataHandler = 字符
+     try:
+         parser.ParseFile(stream)
+     except expat.ExpatError as exc:
+-        raise ValueError(f"{p['name']} XML 结构异常，第{exc.lineno}行") from exc
++        raise 核对错误(f"{p['name']} XML 结构异常，第{exc.lineno}行") from exc
+     要求(checked and next(expected,None) is None,location+' 内容未取全')
++
++
++兼容前缀 = 'http://schemas.openxmlformats.org/markup-compatibility/2006}Ignorable'
++
++
++def _核前缀(data,path):
++    declared = []
++    for event,obj in ET.iterparse(BytesIO(data),events=('start-ns','end-ns','start')):
++        if event=='start-ns':
++            declared.append(obj[0])
++        elif event=='end-ns':
++            declared.pop()
++        else:
++            要求(all(k in declared for k in obj.get('{'+兼容前缀,'').split()),path+' 未声明扩展前缀')
+ 
+ 
+ def 只读核验(target: Path, records: list[dict], plan: dict) -> None:
+@@ -912,6 +1043,8 @@
+     for (_,members),count in offsets.items():
+         if len(members)==1:
+             要求(count==byid[members[0]]['read'],'工作表明细总数与来源不符')
++    要求({sid for _,members in offsets for sid in members}==
++       {sid for sid,src in byid.items() if src['state']=='ok'},'有效来源缺失')
+     with ZipFile(target,'r') as z:
+         files = set(z.namelist())
+         要求(len(files)==len(z.namelist()),'重复部件')
+@@ -925,16 +1058,24 @@
+             要求(b'<!DOCTYPE' not in data,path+' 文档类型无效')
+             try:
+                 xml[path] = ET.fromstring(data)
++                if b'Ignorable' in data:
++                    _核前缀(data,path)
+             except ET.ParseError as exc:
+-                raise ValueError(path+' 结构无效') from exc
+-        types = {a.get('PartName') for a in xml['[Content_Types].xml'] if a.get('PartName')}
+-        要求(types=={'/'+x for x in parts+paths},'内容类型缺失')
++                raise 核对错误(path+' 结构无效') from exc
++        types = xml['[Content_Types].xml']
++        want = dict(zip(parts,['spreadsheetml.sheet.main','spreadsheetml.styles','theme']))
++        want.update(dict.fromkeys(paths,'spreadsheetml.worksheet'))
++        要求(types.tag=='{'+类型域+'}Types' and len(types)==len(want)+2 and
++           {a.get('PartName'):a.get('ContentType') for a in types if a.get('PartName')}==
++           {'/'+k:类型前缀+v+'+xml' for k,v in want.items()},'内容类型缺失或不符')
+         for path,targets in [('_rels/.rels',parts[:1]), ('xl/_rels/workbook.xml.rels',
+                              [f[3:] for f in paths+parts[1:]])]:
+             links = xml[path]
+             要求(len(links)==len(targets),path+' 关系数量错误')
+             for i,(link,dest) in enumerate(zip(links,targets),1):
+-                要求(link.get('Target')==dest and link.get('Id')==f'rId{i}' and
++                kind = 'officeDocument' if path=='_rels/.rels' else 'worksheet' if dest.startswith('worksheets/') else 'styles' if dest=='styles.xml' else 'theme'
++                要求(link.tag=='{'+关系域+'}Relationship' and link.get('Type')==文档域+'/'+kind and
++                   link.get('Target')==dest and link.get('Id')==f'rId{i}' and
+                    link.get('TargetMode','Internal')=='Internal',path+' 外部或断开关系')
+         book = xml[parts[0]]
+         calc = book.find('{*}calcPr')
+@@ -945,7 +1086,7 @@
+         styles = xml[parts[1]].find('{*}cellXfs')
+         要求(styles is not None and len(styles)==int(styles.get('count')),'样式数量不符')
+         for i,(sheet,p,path) in enumerate(zip(sheets,pages,paths),1):
+-            要求(sheet.get('name')==p['name'] and sheet.get('{'+文档域+'}id')==f'rId{i}',path+' 表名或关系不符')
++            要求(sheet.get('sheetId')==str(i) and sheet.get('name')==p['name'] and sheet.get('{'+文档域+'}id')==f'rId{i}',path+' 表名或关系不符')
+             with z.open(path) as stream:
+                 _核工作表(stream,p,byid,pages,len(styles))
+ 
+@@ -977,7 +1118,11 @@
+ 
+ 
+ def _管道(args, data=b''):
+-    p = subprocess.run(args,input=data,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
++    try:
++        p = subprocess.run(args,input=data,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,
++                           timeout=30 if '--help' in args else 600)
++    except subprocess.TimeoutExpired as exc:
++        raise 核对错误('主程序响应超时') from exc
+     obj = _解码(p.stdout)
+     要求(isinstance(obj,dict), '主程序返回格式错误')
+     return p.returncode,obj
+@@ -1004,7 +1149,8 @@
+     要求(len(books)==1 and Path(books[0]['book'])==Path(book),'账套响应不符')
+     result = books[0]
+     for step,item in zip(steps,result.get('results',[])):
+-        要求(item.get('op')==step['op'] and item.get('ok') is True, step['op']+' 步骤失败')
++        if item.get('op')!=step['op'] or item.get('ok') is not True:
++            raise 核对错误(step['op']+' 步骤失败',step['op'])
+     要求(not code and obj.get('ok') is True and result.get('ok') is True,'账套查询未成功')
+     要求(len(result['results'])==len(steps),'步骤缺失')
+     return [item['data'] for item in result['results']]
+@@ -1070,11 +1216,12 @@
+     first = _取数(exe,book,prefix)
+     info,table = first[0],first[-1]
+     start,end = filters.get('from',info.get('start')),filters.get('to',info.get('end'))
+-    要求(start and end and int(start)<=int(end),'账簿期间缺失或无效')
++    要求(start and end and info.get('start') and info.get('end') and
++       int(info['start'])<=int(start)<=int(end)<=int(info['end']),'账簿期间缺失或越界')
+     period = f'{start}—{end}'
+     meta = dict(org=info['org'],book=info['book'],period=period,unit=src['unit'],basis=src['basis'],
+                 filter=json.dumps(filters,ensure_ascii=False,default=str,separators=(',',':')) or '全部')
+-    rows,ids,vouchers = [],[],[]
++    rows,ids,vouchers,kinds = [],[],[],[]
+     cols = _结果列(table)
+     if op=='query':
+         count = table['count']
+@@ -1095,6 +1242,7 @@
+                     voucher = row.get('voucherKey')
+                     if scope=='voucher':
+                         要求(voucher==filters['voucher'],'完整凭证标识不一致')
++                    kinds.append(row.get('rowKind'))
+                     ids.append(rid)
+                     vouchers.append(voucher)
+                     rows.append(row['cells'])
+@@ -1111,11 +1259,17 @@
+                 row[j] = str(v)
+     rec = 规范直传(dict(id=src['id'],type='inline',meta=meta,columns=cols,rows=rows))
+     if op=='query' and rows:
++        totals = []
+         for j,col in enumerate(cols):
+             field = {'dr':'debit','cr':'credit'}.get(col['key'])
+             if field and table.get(field) is not None:
+-                total = sum((r[j] for r in rec['rows'] if r[j] not in ('',None)),Decimal(0))
++                with localcontext() as ctx:
++                    if not totals:
++                        precision = _运算精度(rec['rows'])
++                    ctx.prec = precision
++                    total = sum((r[j] for r in rec['rows'] if r[j] not in ('',None)),Decimal(0))
+                 要求(total==Decimal(str(table[field])), '借贷金额与主程序不符')
++                totals.append(col['label']+'='+str(total))
+         if scope=='selection':
+             selected = []
+             for a,b,c,d in src['rects']:
+@@ -1125,11 +1279,16 @@
+             for i,(a,b,c,d) in enumerate(selected,1):
+                 part = rec | dict(type='cli',stage=op,columns=cols[b:d+1],
+                     rows=[row[b:d+1] for row in rec['rows'][a:c+1]],expected=c-a+1,read=c-a+1,
+-                    rowIds=ids[a:c+1],vouchers=vouchers[a:c+1],
++                    rowIds=ids[a:c+1],vouchers=vouchers[a:c+1],rowKinds=kinds[a:c+1],
+                     meta=meta | dict(trace=meta['trace']+f'，选区 {i}，行 {a+1} 至 {c+1}，列 {b+1} 至 {d+1}'))
+                 parts.append(part)
+             return parts[0] if len(parts)==1 else dict(parts=parts,id=src['id'],state='ok',meta=meta)
+-    rec.update(type='cli',stage=op,rowIds=ids,vouchers=vouchers,check=meta['trace'])
++        rec['totals'] = totals
++        for key,label,values in [('rowId','行标识',ids),('voucherKey','凭证标识',vouchers)]:
++            if key not in table['colKeys'] and any(v is not None for v in values):
++                cols.append(dict(key=key,label=label,type='code'))
++                rec['rows'] = [row+(str(v) if v is not None else None,) for row,v in zip(rec['rows'],values,strict=True)]
++    rec.update(type='cli',stage=op,rowIds=ids,vouchers=vouchers,rowKinds=kinds,check=meta['trace'])
+     return rec
+ 
+ def _收集(req, direct):
+@@ -1143,16 +1302,16 @@
+         exe = Path(req['exe'])
+         try:
+             if failure:
+-                raise ValueError(failure)
++                raise 核对错误(failure)
+             if help_data is None:
+                 help_data = 检查程序(exe)
+             rec = 读取来源(exe,src,help_data)
+         except (ValueError, OSError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError) as exc:
+-            reason = str(exc) if type(exc) is ValueError and len(str(exc))<70 else '程序不可用或返回结构不符'
++            reason = str(exc) if isinstance(exc,核对错误) else '程序不可用或返回结构不符'
+             if help_data is None:
+                 failure = reason
+             rec = dict(id=src['id'],type='cli',meta=dict(basis=src['basis'],unit=src['unit'],filter='未取数'),
+-                       state='failed',expected=None,read=None,stage='cli',reason=reason)
++                       state='failed',expected=None,read=None,stage=getattr(exc,'stage','cli'),reason=reason)
+         records.append(rec)
+     if req['mode']=='single':
+         要求(len({(r['meta']['org'],r['meta']['book']) for r in records if r['state']=='ok'})<=1,'混合来源账簿不一致')
+@@ -1220,15 +1379,14 @@
+             timing['verify'] = _耗时(tick)
+             result.update(verified=True,file=str(target))
+         result['status'] = plan['status']
+-    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OSError,ArithmeticError,BadZipFile) as exc:
++    except (ValueError,TypeError,KeyError,AttributeError,IndexError,OSError,ArithmeticError,
++            BadZipFile,LargeZipFile,MemoryError,KeyboardInterrupt) as exc:
+         if stage=='write':
+             for item in result['items']:
+                 item['written'] = 0
+         if isinstance(exc,FileExistsError):
+             reason = '目标重名，未覆盖'
+-        elif isinstance(exc,ValueError) and stage=='verify':
+-            reason = str(exc)
+-        elif isinstance(exc,ValueError) and '超出单元格长度' in str(exc):
++        elif isinstance(exc,核对错误):
+             reason = str(exc)
+         else:
+             reason = {'input':'请求格式或字段不符','write':'工作簿规划或写入失败','verify':'成品核验失败'}[stage]
