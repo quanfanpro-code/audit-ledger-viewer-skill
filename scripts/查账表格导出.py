@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import json
 import re
 import sys
+from datetime import date
 from decimal import Decimal, localcontext
 from functools import lru_cache
 from io import BytesIO
@@ -19,6 +20,7 @@ from zipfile import ZIP_DEFLATED, BadZipFile, LargeZipFile, ZipFile
 
 文本类型 = {'code', 'text', 'date'}
 数字类型 = {'amount', 'quantity', 'price', 'ratio'}
+日期格式, 整数格式 = 169, 170
 十进制 = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?')
 只读操作 = set('query reports reportsMultiYear previewMapping finance explain pairs pairGroups '
              'auditOverview auditPage auditMembers originalRows source benford months '
@@ -254,6 +256,34 @@ def 超限(v):
     return len(t.lstrip('0')) > 15
 
 
+def _公历日期(s):
+    if not s or not 8 <= len(s) <= 10 or not s.isascii():
+        return None
+    try:
+        if len(s)==8 and s.isdigit():
+            d = date.fromisoformat(s)
+        elif s[4] in '-/':
+            year,month,day = s.split(s[4])
+            if not (len(month)<=2 and len(day)<=2 and year.isdigit() and month.isdigit() and day.isdigit()):
+                return None
+            d = date(int(year),int(month),int(day))
+        else:
+            return None
+    except ValueError:
+        return None
+    return d if d.year>=1900 else None
+
+
+@lru_cache(512)
+def _日期数(s):
+    d = _公历日期(s)
+    if d is None:
+        return None
+    # Excel 为不存在的 1900-02-29 留了序号 60。
+    base = date(1899,12,30) if d>=date(1900,3,1) else date(1899,12,31)
+    return Decimal((d-base).days)
+
+
 def _说明(meta):
     return '｜'.join(meta.get(k, '跨账') for k in ('org','book','period','filter','basis','unit'))
 
@@ -370,6 +400,7 @@ def _计算(calcs, pages, record):
         adding = op in ('subtotal','total')
         要求(adding or op in ('difference','changeRate','share') and len(calc['inputs']) == 2, '计算类型或参数个数错误')
         refs, vals, seen = [], [], set()
+        date_inputs = 0
         static = False
         for inp in calc['inputs']:
             if 'calc' in inp:
@@ -385,7 +416,10 @@ def _计算(calcs, pages, record):
                 要求(inp['source'] == record['id'] and inp['key'] in keys, '不混合不同来源')
                 j = keys.index(inp['key'])
                 typ = p['columns'][j]['type']
-                要求(typ in (('amount','quantity') if adding else 数字类型), '该字段不可加总')
+                if typ=='date' and op=='difference':
+                    date_inputs += 1
+                else:
+                    要求(typ in (('amount','quantity') if adding else 数字类型), '该字段不可加总')
                 original = [c['key'] for c in record['columns']]
                 group = [(original.index(k),v) for k,v in inp.get('group',{}).items()]
                 idx = [i for i,row in enumerate(record['原行']) if all(row[k] == v for k,v in group)]
@@ -397,9 +431,13 @@ def _计算(calcs, pages, record):
                 vals.extend(record['rows'][i][j] for i in idx)
             要求(not adding or seen.isdisjoint(ids), '计算范围重叠')
             seen.update(ids)
+        if date_inputs:
+            要求(date_inputs==2,'日期只能与日期相减')
+            vals = [_日期数(v) for v in vals]
         if adding:
-            要求(len({p['columns'][j].get('bookKey') for _,j in seen})<=1,'不可混加不同账簿列')
-            要求(len({p['columns'][j]['type'] for _,j in seen})<=1,'不可混加数量与金额')
+            input_cols = [p['columns'][j] for j in {j for _,j in seen}]
+            要求(len({c.get('bookKey') for c in input_cols})<=1,'不可混加不同账簿列')
+            要求(len({c['type'] for c in input_cols})<=1,'不可混加数量与金额')
             if record.get('rowKinds'):
                 要求(len({record['rowKinds'][i] for i,_ in seen})<=1,'不可混加不同类型的明细与汇总')
             for k in boundaries:
@@ -426,6 +464,10 @@ def _计算(calcs, pages, record):
         if static or 超限(value) or len(expr)>8192 or len(refs)>255:
             expr = ''
         f = dict(label=calc['label'], op=op, value=value, expr=expr, cell='B'+str(row0+len(out)+1))
+        if date_inputs:
+            f['numFmt'] = 整数格式
+        elif adding and input_cols and input_cols[0]['type']=='quantity':
+            f['numFmt'] = 168 if any(p['decimals'][c['key']] for c in input_cols) else 整数格式
         prior[name] = f, seen
         out.append(f)
     return out
@@ -453,6 +495,7 @@ def _布局(sh, cols, rows, caption, notes, taken, source=None):
     for j,c in enumerate(cols):
         if c['type'] not in 数字类型:
             continue
+        integer = c['type']=='quantity'
         places, count, first = 2, 0, None
         for i,row in enumerate(rows):
             v = row[j]
@@ -460,11 +503,13 @@ def _布局(sh, cols, rows, caption, notes, taken, source=None):
                 if 超限(v):
                     count += 1
                     first = first or i+1
+                elif integer and v != v.to_integral_value():
+                    integer = False
                 if places <= 4 and v and v.as_tuple().exponent < -places:
                     places = max(places,-v.normalize().as_tuple().exponent)
         if places>4 and c['type']=='amount':
             notes.append(c['label']+'含超过四位小数的金额，显示四位，原值保留')
-        decimals[c['key']] = min(4,places)
+        decimals[c['key']] = 0 if integer else min(4,places)
         if count:
             notes.append(f"{c['label']}有{count}项超过15位有效数字或数值范围，首项明细序号{first}，以文本保真，勿直接求和")
     pages = []
@@ -585,7 +630,8 @@ def _主题():
 
 
 def _样式():
-    formats = {164:'#,##0.00',165:'#,##0.000',166:'#,##0.0000',167:'0.00%',168:'#,##0.00#############'}
+    formats = {164:'#,##0.00',165:'#,##0.000',166:'#,##0.0000',167:'0.00%',168:'#,##0.00#############',
+               日期格式:'yyyy-mm-dd',整数格式:'#,##0'}
     fmt = ''.join(f'<numFmt numFmtId="{i}" formatCode="{s}"/>' for i,s in formats.items())
     fonts = []
     for i,color in enumerate(('000000','FFFFFF','163A5E','000000','1F4E79','9C0006')):
@@ -609,10 +655,11 @@ def _样式():
                                ('说明',0,3,'left'),('合计',3,3,'left'),('警示',5,4,'left')]:
         增加(key,font,fill,align)
     for num in formats:
-        增加(('数',num),2,0,'right',num)
+        font = 0 if num==日期格式 else 2
+        增加(('数',num),font,0,'right',num)
         增加(('式',num),3,3,'right',num)
-        增加(('异常',num),2,4,'right',num)
-    return (f'<styleSheet xmlns="{主域}"><numFmts count="5">{fmt}</numFmts>'
+        增加(('异常',num),font,4,'right',num)
+    return (f'<styleSheet xmlns="{主域}"><numFmts count="{len(formats)}">{fmt}</numFmts>'
             f'<fonts count="6">{"".join(fonts)}</fonts><fills count="5">{fills}</fills>'
             f'<borders count="2"><border/><border>{border}</border></borders>'
             f'<cellStyleXfs count="1">{base}</cellStyleXfs><cellXfs count="{len(xfs)}">{"".join(xfs)}</cellXfs>'
@@ -673,8 +720,16 @@ def _写表(p, stream):
     formats = []
     for j,c in enumerate(cols):
         typ = c['type']
-        num = 162+p['decimals'][c['key']] if typ=='amount' else 167 if typ=='ratio' else 168
-        formats.append((列名(j+1),样式号['数',num],样式号['异常',num]))
+        if typ=='date':
+            num = 日期格式
+            widths[j] = max(widths[j],12)
+        elif typ=='quantity' and p['decimals'][c['key']]==0:
+            num = 整数格式
+        elif typ=='amount':
+            num = 162+p['decimals'][c['key']]
+        else:
+            num = 167 if typ=='ratio' else 168
+        formats.append((列名(j+1),样式号['数',num],样式号['异常',num],typ=='date'))
         for row in rows:
             widths[j] = max(widths[j],_宽度(row[j])+2)
             if widths[j]>=52 and typ in 文本类型:
@@ -705,7 +760,7 @@ def _写表(p, stream):
 
     for i,text in enumerate(p['heads'],1):
         横行(i,text,'标题' if i==1 and h>2 else '说明')
-    headers = ''.join(_文字格(letter+str(h),c['label'],rich,'表头') for (letter,_,_),c in zip(formats,cols))
+    headers = ''.join(_文字格(fmt[0]+str(h),c['label'],rich,'表头') for fmt,c in zip(formats,cols))
     put(f'<row r="{h}" ht="30" customHeight="1">{headers}</row>'.encode())
     alerts = [j for j,c in enumerate(cols) if c['key'] in ('issue','异常原因')]
     cache = {}
@@ -714,10 +769,12 @@ def _写表(p, stream):
         number = str(h+1+index-start)
         alert = alerts and any(row[j] for j in alerts)
         cells = []
-        for (letter,style,warn),v in zip(formats,row):
+        for (letter,style,warn,is_date),v in zip(formats,row):
             addr = letter+number
-            if v is None:
+            if v is None or (is_date and v==''):
                 cell = f'<c r="{addr}" s="{样式号["警示" if alert else "文"]}"/>'
+            elif is_date and (serial := _日期数(v)) is not None:
+                cell = f'<c r="{addr}" s="{warn if alert else style}"><v>{serial}</v></c>'
             elif isinstance(v,Decimal) and not 超限(v):
                 cell = f'<c r="{addr}" s="{warn if alert else style}"><v>{v}</v></c>'
             else:
@@ -741,7 +798,11 @@ def _写表(p, stream):
         label = _文字格('A'+str(i),f['label'],rich,'合计')
         value, expr = f['value'], f['expr']
         if expr:
-            fmt = 167 if f['op'] in ('changeRate','share') else 162+max(p['decimals'].values(),default=2)
+            if f['op'] in ('changeRate','share'):
+                fmt = 167
+            else:
+                places = max(p['decimals'].values(),default=2) or 2
+                fmt = f.get('numFmt',162+places)
             kind = 'str' if isinstance(value,str) else 'n'
             result = (f'<c r="B{i}" s="{样式号["式",fmt]}" t="{kind}"><f>{escape(expr)}</f>'
                       f'<v>{escape(str(value))}</v></c>')
@@ -816,6 +877,15 @@ def 写入工作簿(plan: dict, target: Path) -> None:
 范围格式 = re.compile(r"(?:(?:'((?:[^']|'')+)')!)?([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?")
 
 
+@lru_cache(512)
+def _核日期数(s):
+    d = _公历日期(s)
+    if d is None:
+        return None
+    # 从公历日序独立核算，1900 年 2 月末之后多计 Excel 保留的一天。
+    return Decimal(d.toordinal()-date(1900,1,1).toordinal()+1+(d>date(1900,2,28)))
+
+
 def _核计算(p, pages, origin, source):
     # 从来源和分组条件重建参与计算的单元格，不调用公式生成器。
     history = {}
@@ -841,7 +911,7 @@ def _核计算(p, pages, origin, source):
                     if all(raw[positions[k]] == val for k,val in group.items()):
                         addr = 列名(j+1)+str(part['headerRow']+1+i)
                         refs.append((part['name'],addr))
-                        values.append(row[j])
+                        values.append(_核日期数(row[j]) if p['columns'][j]['type']=='date' else row[j])
             if len(values) == before:
                 values.append(None)
         expr = f['expr']
@@ -923,13 +993,16 @@ def _预期行(p, records, pages):
         yield (note,), ''
 
 
-def _核工作表(stream,p,records,pages,style_count):
+def _核工作表(stream,p,records,pages,style_formats):
     parser = expat.ParserCreate(namespace_separator='}')
     expected = iter(_预期行(p,records,pages))
     prefix = 主域+'}'
     number = col = 0
     row = None
     cell = None
+    style = None
+    date_cols = {i for i,c in enumerate(p['columns']) if c['type']=='date'}
+    first, last = p['headerRow']+1, p['headerRow']+p['count']
     reading = None
     texts, values, formulas = [], [], []
     namespaces = {}
@@ -945,7 +1018,7 @@ def _核工作表(stream,p,records,pages,style_count):
         raise ValueError(f'{location} 禁止外部实体或文档类型')
 
     def 开始(tag,attrs):
-        nonlocal number,col,row,cell,reading,location
+        nonlocal number,col,row,cell,reading,location,style
         if tag==prefix+'row':
             number += 1
             location = f"{p['name']} 第{number}行"
@@ -955,7 +1028,8 @@ def _核工作表(stream,p,records,pages,style_count):
         elif tag==prefix+'c':
             location = f"{p['name']} {列名(col+1)}{number}"
             要求(row and col<len(row[0]) and attrs.get('r') == 列名(col+1)+str(number), location+' 坐标不符')
-            要求(0 <= int(attrs.get('s','-1')) < style_count, location+' 样式无效')
+            style = int(attrs.get('s','-1'))
+            要求(0 <= style < len(style_formats), location+' 样式无效')
             cell = attrs.get('t','n')
             texts.clear()
             values.clear()
@@ -982,11 +1056,15 @@ def _核工作表(stream,p,records,pages,style_count):
         elif tag==prefix+'c':
             wanted = row[0][col]
             expr = row[1] if col==1 else ''
+            is_date = col in date_cols and first<=number<=last
             要求(''.join(formulas)==expr,location+' 公式引用错误')
             if expr:
                 ok = cell == ('str' if isinstance(wanted,str) else 'n') and ''.join(values)==str(wanted)
-            elif wanted is None:
+            elif wanted is None or (is_date and wanted==''):
                 ok = cell=='n' and not values and not texts
+            elif is_date and (serial := _核日期数(wanted)) is not None:
+                要求(style_formats[style]=='yyyy-mm-dd',location+' 日期格式不符')
+                ok = cell=='n' and not texts and ''.join(values)==str(serial)
             elif isinstance(wanted,Decimal) and not 超限(wanted):
                 ok = cell=='n' and ''.join(values)==str(wanted)
             else:
@@ -1078,6 +1156,8 @@ def 只读核验(target: Path, records: list[dict], plan: dict) -> None:
                    link.get('Target')==dest and link.get('Id')==f'rId{i}' and
                    link.get('TargetMode','Internal')=='Internal',path+' 外部或断开关系')
         book = xml[parts[0]]
+        props = book.find('{*}workbookPr')
+        要求(props is None or props.get('date1904','0') in ('0','false'),'工作簿日期系统不符')
         calc = book.find('{*}calcPr')
         要求(calc is not None and calc.get('calcMode') == 'auto' and calc.get('fullCalcOnLoad') == '1'
            and calc.get('forceFullCalc') == '1', '工作簿缺少自动重算设置')
@@ -1085,10 +1165,13 @@ def 只读核验(target: Path, records: list[dict], plan: dict) -> None:
         要求(len(sheets)==len(pages),'工作表数量不符')
         styles = xml[parts[1]].find('{*}cellXfs')
         要求(styles is not None and len(styles)==int(styles.get('count')),'样式数量不符')
+        formats = {f.get('numFmtId'):f.get('formatCode') for f in xml[parts[1]].findall('{*}numFmts/{*}numFmt')}
+        style_formats = [formats.get(x.get('numFmtId')) if x.get('applyNumberFormat') in ('1','true')
+                         else None for x in styles]
         for i,(sheet,p,path) in enumerate(zip(sheets,pages,paths),1):
             要求(sheet.get('sheetId')==str(i) and sheet.get('name')==p['name'] and sheet.get('{'+文档域+'}id')==f'rId{i}',path+' 表名或关系不符')
             with z.open(path) as stream:
-                _核工作表(stream,p,byid,pages,len(styles))
+                _核工作表(stream,p,byid,pages,style_formats)
 
 
 def 分页偏移(n: int) -> list[int]:
@@ -1191,7 +1274,7 @@ def _结果列(table):
     要求(isinstance(labels,list) and labels and len(keys)==len(labels),'未知表结构，请核实后直传')
     cols = []
     for k,label in zip(keys,labels):
-        typ = 'amount' if k in 金额列 else {'code':'code','qty':'quantity','price':'price'}.get(k,'text')
+        typ = 'amount' if k in 金额列 else {'code':'code','date':'date','qty':'quantity','price':'price'}.get(k,'text')
         cols.append(dict(key=k,label=label,type=typ))
     return cols
 
@@ -1255,7 +1338,7 @@ def 读取来源(exe: Path, src: dict, help_data: dict) -> dict:
     for row in rows:
         要求(len(row)==len(cols),'返回明细列数不符')
         for j,v in enumerate(row):
-            if cols[j]['type']=='text' and type(v) in (int,Decimal):
+            if cols[j]['type'] in ('text','date') and type(v) in (int,Decimal):
                 row[j] = str(v)
     rec = 规范直传(dict(id=src['id'],type='inline',meta=meta,columns=cols,rows=rows))
     if op=='query' and rows:

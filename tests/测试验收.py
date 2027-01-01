@@ -25,6 +25,25 @@ def 对比():
 
 
 class 验收(unittest.TestCase):
+    def test_分页返回日期列保留原值并按日期导出(self):
+        def 取数(exe,payload):
+            code,data = 响应(payload,1)
+            for result in data['books'][0]['results']:
+                part = result['data']
+                if 'colKeys' in part:
+                    part['colKeys'] = ['code','date','dr','cr']
+                if 'cols' in part:
+                    part['cols'][1] = '日期'
+                if 'rows' in part:
+                    part['rows'][0]['cells'][1] = '20260630'
+            return code,data
+        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',取数):
+            out = m.执行导出(混合())
+        self.assertTrue(out['verified'],out)
+        with ZipFile(out['file']) as z:
+            sheet = ET.fromstring(z.read('xl/worksheets/sheet3.xml'))
+        self.assertEqual(sheet.findtext(".//{*}c[@r='B3']/{*}v"),'46203')
+
     def test_隐藏级次也不能重复加总(self):
         q = 公式请求()
         s,sh = q['sources'][0],q['sheets'][0]

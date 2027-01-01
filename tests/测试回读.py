@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -19,6 +20,54 @@ def 执行(q):
 class 回读测试(unittest.TestCase):
     def setUp(self):
         self.assertTrue(hasattr(m,'只读核验'), '缺少独立回读核验')
+
+    def test_日期序号与样式篡改(self):
+        q = 请求()
+        q['sources'][0].update(columns=[dict(key='d',label='日期',type='date')],
+                               rows=[['2026/6/5'],['1900-02-28'],['202606']])
+        records = [m.规范直传(q['sources'][0])]
+        plan = m.规划工作簿(q,records)
+        path = Path(q['target'])
+        m.写入工作簿(plan,path)
+        m.只读核验(path,records,plan)
+        with ZipFile(path) as z:
+            parts = {k:z.read(k) for k in z.namelist()}
+        sheet = 'xl/worksheets/sheet1.xml'
+        style = re.search(b'<c r="A3" s="[0-9]+"',parts[sheet])[0]
+        for part,old,new in [(sheet,b'<v>46178</v>',b'<v>46179</v>'),
+                             (sheet,b'<v>59</v>',b'<v>60</v>'),
+                             (sheet,style,b'<c r="A3" s="0"'),
+                             ('xl/styles.xml',b'yyyy-mm-dd',b'General'),
+                             ('xl/workbook.xml',b'<sheets>',b'<workbookPr date1904="1"/><sheets>'),
+                             (sheet,b'202606',b'202607')]:
+            with self.subTest(new=new):
+                self.assertIn(old,parts[part])
+                bad = Path(请求()['target'])
+                with ZipFile(bad,'x') as z:
+                    for name,data in parts.items():
+                        z.writestr(name,data.replace(old,new,1) if name==part else data)
+                with self.assertRaises(ValueError):
+                    m.只读核验(bad,records,plan)
+
+    def test_账龄按两个日期相减(self):
+        from xml.etree import ElementTree as ET
+        q = 请求()
+        q['sources'][0].update(columns=[dict(key=k,label=k,type='date') for k in ('起始','截止')],
+                               rows=[['2026/6/5','20260630']])
+        q['sheets'][0]['calculations'] = [dict(id='days',label='账龄天数',op='difference',
+            inputs=[dict(source='a',key=k) for k in ('截止','起始')])]
+        out = m.执行导出(q)
+        self.assertTrue(out['verified'],out)
+        with ZipFile(out['file']) as z:
+            sheet = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+        cell = sheet.find(".//{*}c[@r='B5']")
+        self.assertEqual((cell.findtext('{*}f'),cell.findtext('{*}v')),('B3-A3','25'))
+        q['target'] = 请求()['target']
+        q['sources'][0]['rows'][0][0] = '202606'
+        out = m.执行导出(q)
+        self.assertTrue(out['verified'],out)
+        with ZipFile(out['file']) as z:
+            self.assertNotIn(b'<f>',z.read('xl/worksheets/sheet1.xml'))
 
     def test_直传真实文件及独立来源(self):
         q = 请求()
