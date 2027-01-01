@@ -1,6 +1,6 @@
 ---
 name: audit-ledger-viewer-skill
-description: 只读查询超级小账套（2.2.0 及以上）或 .auditbook，核对、跨账对比并导出 Excel，也可将已核清的查账结果直接整理成底稿。不用于普通 Excel 美化、建账、导入或改账。
+description: 当用户提到超级小账套（2.2.0 及以上）、.auditbook、查账、核对凭证、跨账对比或导出查账结果 Excel（含已核清结果整理底稿）时使用。执行只读查账、追溯与美化导出；不用于普通 Excel 美化、清洗、建账、导入或改账。
 ---
 
 # 超级小账套只读查账
