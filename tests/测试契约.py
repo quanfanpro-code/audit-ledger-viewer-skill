@@ -7,6 +7,80 @@ from tests.样本 import 请求
 
 
 class 契约(unittest.TestCase):
+    def test_联调_真实程序只读回归(self):
+        import os
+        from hashlib import file_digest
+        from scripts import 查账表格导出 as m
+        if not os.getenv('AUDIT_CLI') or not os.getenv('AUDIT_BOOK'):
+            self.skipTest('需指定 AUDIT_CLI 和含原表、辅助、序时账的只读副本 AUDIT_BOOK')
+        exe,book = Path(os.environ['AUDIT_CLI']),Path(os.environ['AUDIT_BOOK'])
+        def digest():
+            with book.open('rb') as f:
+                return file_digest(f,'sha256').digest()
+        self.addCleanup(self.assertEqualDigest,book,digest())
+        help_data = m.检查程序(exe)
+        self.assertEqual(set(help_data['agingFields']),m.账龄字段)
+        self.assertEqual(set(help_data['agingTrialFields']),m.账龄试算字段)
+        self.assertEqual(set(help_data['agingViews']),m.账龄视图|{'status'})
+        def read(*steps):
+            return m._取数(exe,str(book),list(steps))
+        def query(page,**kw):
+            return dict(op='query',a=dict(q=dict(page=page,**kw)))
+        page = dict(op='page',a=dict(index=0))
+        info,dims,original,journal,entries = read(dict(op='info'),dict(op='multiDimAccounts'),
+                dict(op='originalList'),query('序时账'),page)
+        self.assertTrue(info['hasSources'] and dims and original)
+        self.assertEqual(len(entries['rows']),min(512,journal['count']))
+        voucher = next(r['voucherKey'] for r in entries['rows'] if r.get('voucherKey'))
+        steps = []
+        for title in ['余额','明细','辅助余额','辅助明细','体检','凭证']:
+            filters = dict(voucher=voucher) if title=='凭证' else {}
+            steps.extend([query(title,**filters),page])
+        for i,part in enumerate(read(*steps)):
+            if i%2==0:
+                count = part['count']
+                self.assertGreater(count,0)
+            else:
+                self.assertEqual(len(part['rows']),min(512,count))
+        year = info['end']//100
+        orig,report,audit = read(dict(op='originalRows',a=dict(id=int(original[0][0]),offset=0)),
+            dict(op='reports',a={'from':year*100+1,'to':info['end'],'reclass':False}),dict(op='auditOverview'))
+        self.assertTrue(orig['rows'] and report['balance'] and report['income'] and 'groups' in audit)
+        q = 请求()
+        src = dict(id='a',type='cli',book=str(book),scope='result',basis='明确临时试算',unit='元',
+            steps=[dict(op='agingTrial',a=dict(startDate=f"{info['start']//100}-01-01",
+                cutoffDate=f"{year}-12-31",includeBills=False,limitsDays=[365,730,1095,1460,1825])),
+                dict(op='aging',a=dict(view='reconcile',source='trial',all=True))])
+        out = m.执行导出(q | dict(exe=str(exe),sources=[src]))
+        self.assertEqual((out['status'],out['verified']),('ok',True))
+
+    def assertEqualDigest(self,book,before):
+        from hashlib import file_digest
+        with book.open('rb') as f:
+            self.assertEqual(before,file_digest(f,'sha256').digest())
+
+
+    def test_联调_原账核对附表回读与空值(self):
+        from scripts import 查账表格导出 as m
+        from tests.样本 import 原账响应,帮助
+        from tests.测试取数 import 混合,账龄来源
+        from zipfile import ZipFile
+        import xml.etree.ElementTree as ET
+        q = 混合() | dict(sources=[账龄来源(view='reconcile')],sheets=[dict(name='原账',kind='detail',sources=['g'])])
+        with patch.object(m,'检查程序',return_value=帮助),patch.object(m,'调用主程序',side_effect=原账响应):
+            out = m.执行导出(q)
+        self.assertTrue(out['verified'],out)
+        with ZipFile(out['file']) as z:
+            names = [s.get('name') for s in ET.fromstring(z.read('xl/workbook.xml')).findall('.//{*}sheet')]
+            self.assertIn('跨年分户核对',names)
+            sheet = ET.fromstring(z.read(f"xl/worksheets/sheet{names.index('跨年分户核对')+1}.xml"))
+            self.assertIsNone(sheet.find(".//{*}c[@r='E3']/{*}v"))
+            self.assertEqual(Decimal(sheet.findtext(".//{*}c[@r='E4']/{*}v")),0)
+            content = ''.join(''.join(ET.fromstring(z.read(f)).itertext()) for f in z.namelist() if f.startswith('xl/worksheets/sheet'))
+            for word in ('22410401','滚算','112301','起算依据','截止依据','分户断档','缺少依据','当前范围','预览标记：是'):
+                self.assertIn(word,content)
+
+
     def test_直传无需程序且保留编号金额(self):
         self.assertTrue(Path("scripts/查账表格导出.py").is_file(), "缺少查账表格导出入口")
         from scripts import 查账表格导出 as 引擎
@@ -85,3 +159,26 @@ class 契约(unittest.TestCase):
                 m.解析请求(json.dumps(q | dict(mode=mode)).encode())
         a['rows'][0][0] = '甲'
         m.解析请求(json.dumps(q | dict(mode='compare')).encode())
+
+    def test_账龄步骤只读且拒绝写标志(self):
+        from scripts import 查账表格导出 as m
+        q = 请求()
+        q['exe'] = r'D:\工具\超级小账套.exe'
+        g = dict(id='g', type='cli', book=r'D:\甲.auditbook', scope='result',
+                 steps=[dict(op='aging', a=dict(view='parties', resultId='R1', cutoffDate='2026-12-31'))],
+                 basis='账龄结果', unit='元')
+        q['sources'].append(g)
+        q['sheets'].append(dict(name='账龄', kind='detail', sources=['g']))
+        m.校验请求(q)
+        q['sources'][1]['steps'] = [
+            dict(op='agingTrial', a=dict(startDate='2025-01-01', cutoffDate='2026-12-31')),
+            dict(op='aging', a=dict(source='trial', view='parties', all=True))]
+        m.校验请求(q)
+        for steps in ([dict(op='export', a=dict(path='D:/x.xlsx'))],
+                      [dict(op='exportOriginal')],
+                      [dict(op='aging', a=dict(view='parties', save=True))],
+                      [dict(op='aging', a=dict(view='parties', resultId='R1', cutoffDate='2026-12-31')),
+                       dict(op='pack')]):
+            q['sources'][1]['steps'] = steps
+            with self.assertRaises(ValueError):
+                m.校验请求(q)

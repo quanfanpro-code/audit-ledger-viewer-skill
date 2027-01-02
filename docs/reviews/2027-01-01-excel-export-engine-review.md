@@ -4,13 +4,13 @@
 
 ## 审查范围与文件保护
 
-仓库为 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill`，基线为 `cc826a4df7f75bb0da8b0c39f908c11490fbf6b2`。审查时有 5 个已跟踪文件修改、16 个新增文件，暂存区为空。按需求、设计、实施计划、CONTEXT 及两项 ADR 检查了生产脚本、9 个测试与样本模块、使用说明、技能入口和两份题库。阶段 1 至 4 的资料仅作依据。阶段 6 未执行，未提交、未推送、未操作客户账套。
+仓库为 `audit-ledger-viewer-skill`，基线为 `cc826a4df7f75bb0da8b0c39f908c11490fbf6b2`。审查时有 5 个已跟踪文件修改、16 个新增文件，暂存区为空。按需求、设计、实施计划、CONTEXT 及两项 ADR 检查了生产脚本、9 个测试与样本模块、使用说明、技能入口和两份题库。阶段 1 至 4 的资料仅作依据。阶段 6 未执行，未提交、未推送、未操作客户账套。
 
-执行环境在创建 `C:\Users\27651\BackUp\audit-ledger-viewer-skill_20270101_143357\scripts` 时返回 UnauthorizedAccessException。已核对本项目当天的既有备份，无一与当前导出脚本逐字节一致。为遵守本机修改前备份规则，保留全部现有文件。仓库本次只新增审查报告和候选补丁。
+执行环境在创建 `%USERPROFILE%\BackUp\audit-ledger-viewer-skill_20270101_143357\scripts` 时返回 UnauthorizedAccessException。已核对本项目当天的既有备份，无一与当前导出脚本逐字节一致。为遵守本机修改前备份规则，保留全部现有文件。仓库本次只新增审查报告和候选补丁。
 
-- 原脚本为 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\scripts\查账表格导出.py`，SHA-256 为 `514cd551016d8e4a8baf070a52df79fb5be14df70a7ccb391cb2c087ddf21887`。
+- 原脚本为 `scripts\查账表格导出.py`，SHA-256 为 `514cd551016d8e4a8baf070a52df79fb5be14df70a7ccb391cb2c087ddf21887`。
 - [候选修复补丁](2027-01-01-excel-export-engine-fix.patch)含生产脚本局部修订及新增的 37 个验收用例。补丁 SHA-256 为 `02965d6417faa5ca0206799845626c1955e19585c406ab3a5986c71ccfa47b26`。已通过 git apply --check --whitespace=error。
-- 实际套用补丁并逐字节核验的测试目录为 `C:\Users\27651\AppData\Local\Temp\查账补丁验收_l40c35hq`。候选脚本 SHA-256 为 `d1ee8830d4351f03bc1b098bf6f3d9a04a039df3e23b309a7cf3ede1c6d45b9e`。应用时使用 `git -c core.autocrlf=false apply`，避免本机默认设置将 LF 改为 CRLF。该目录只用于验证，未替换技能入口。
+- 实际套用补丁并逐字节核验的测试目录为 `%TEMP%\查账补丁验收_l40c35hq`。候选脚本 SHA-256 为 `d1ee8830d4351f03bc1b098bf6f3d9a04a039df3e23b309a7cf3ede1c6d45b9e`。应用时使用 `git -c core.autocrlf=false apply`，避免本机默认设置将 LF 改为 CRLF。该目录只用于验证，未替换技能入口。
 
 ## 主要发现及修复验证
 
@@ -63,7 +63,7 @@
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -S -X utf8 -m unittest -v tests.测试写入 tests.测试取数 tests.测试回读 tests.测试契约 tests.测试性能 tests.测试技能 tests.测试规划
+& 'python.exe' -B -S -X utf8 -m unittest -v tests.测试写入 tests.测试取数 tests.测试回读 tests.测试契约 tests.测试性能 tests.测试技能 tests.测试规划
 ```
 
 - 当前仓库输出为 `Ran 61 tests in 1.514s`、`OK`，退出码 0。
@@ -82,14 +82,14 @@ $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 两版的 1000、10000 行均在 200、1000 毫秒内，十万行各 5 次达到 5 秒目标，均小于 8 秒上限。每份十万行文件 8,527,591 字节。候选十万行回读约 4.17–4.45 秒，含规范化及核验全程约 5.35–5.64 秒。纯直传取数、CSV 和清理均为 0。百万行组累计峰值工作集分别为 269.4、269.3 MiB，属于一列序号及两列跨页样本，不外推到百万行十列实账。
 
-- 当前明细记录为 `C:\Users\27651\AppData\Local\Temp\查账验收_34c63b4783\实测.json`。
-- 候选明细记录为 `C:\Users\27651\AppData\Local\Temp\查账验收_675ee428c6\实测.json`。
+- 当前明细记录为 `%TEMP%\查账验收_34c63b4783\实测.json`。
+- 候选明细记录为 `%TEMP%\查账验收_675ee428c6\实测.json`。
 
 ## 补丁合入与复验闭环
 
-1. **备份与合入**：已在 `C:\Users\27651\BackUp\audit-ledger-viewer-skill_20270101_144545\` 备份原 `scripts\查账表格导出.py`（SHA-256 `514CD551016D8E4A8BAF070A52DF79FB5BE14DF70A7CCB391CB2C087DDF21887`）并校验一致；通过 `git -c core.autocrlf=false apply --whitespace=error docs/reviews/2027-01-01-excel-export-engine-fix.patch` 正式应用补丁（更新 `scripts\查账表格导出.py` 并新增 `tests\测试验收.py`）。
-2. **正式仓库全量回归**：运行 `C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe -B -S -X utf8 -m unittest -v tests.测试写入 tests.测试取数 tests.测试回读 tests.测试契约 tests.测试性能 tests.测试技能 tests.测试规划 tests.测试验收`，输出 `Ran 98 tests in 1.642s`、`OK`，退出码 0（纯标准库隔离验证通过）。
-3. **补丁后性能与百万行续表复测**：运行 `-m tests.基准验收`（记录目录 `C:\Users\27651\AppData\Local\Temp\查账验收_cc03860bae`），五次纯写入中位数／最大值分别为：1,000 行 `15.378 / 15.494 ms`（上限 200 ms）、10,000 行 `117.321 / 118.290 ms`（上限 1,000 ms）、100,000 行 `947.328 / 977.989 ms`（目标 5,000 ms、上限 8,000 ms，5 次均低于 1 秒）；9,999／10,000／10,001 字体模式切换正确；1,048,574 与 1,048,575 行实写续表分界分别为 `[1048574]`、`[1048574, 1]`，跨页合计验证通过。
+1. **备份与合入**：已在 `%USERPROFILE%\BackUp\audit-ledger-viewer-skill_20270101_144545\` 备份原 `scripts\查账表格导出.py`（SHA-256 `514CD551016D8E4A8BAF070A52DF79FB5BE14DF70A7CCB391CB2C087DDF21887`）并校验一致；通过 `git -c core.autocrlf=false apply --whitespace=error docs/reviews/2027-01-01-excel-export-engine-fix.patch` 正式应用补丁（更新 `scripts\查账表格导出.py` 并新增 `tests\测试验收.py`）。
+2. **正式仓库全量回归**：运行 `python.exe -B -S -X utf8 -m unittest -v tests.测试写入 tests.测试取数 tests.测试回读 tests.测试契约 tests.测试性能 tests.测试技能 tests.测试规划 tests.测试验收`，输出 `Ran 98 tests in 1.642s`、`OK`，退出码 0（纯标准库隔离验证通过）。
+3. **补丁后性能与百万行续表复测**：运行 `-m tests.基准验收`（记录目录 `%TEMP%\查账验收_cc03860bae`），五次纯写入中位数／最大值分别为：1,000 行 `15.378 / 15.494 ms`（上限 200 ms）、10,000 行 `117.321 / 118.290 ms`（上限 1,000 ms）、100,000 行 `947.328 / 977.989 ms`（目标 5,000 ms、上限 8,000 ms，5 次均低于 1 秒）；9,999／10,000／10,001 字体模式切换正确；1,048,574 与 1,048,575 行实写续表分界分别为 `[1048574]`、`[1048574, 1]`，跨页合计验证通过。
 4. **Microsoft Excel 16.0 实机复验**：使用本机 Microsoft Excel 16.0 打开补丁后生成的 `联动样本.xlsx` 与 `保真样本.xlsx`，无修复提示；表头深海蓝（`0x794E1F`）、极浅灰细边框（`0xD9D9D9`）、隐藏网格线、冻结第 2 行、自动筛选范围 `A2:C5`（不含小计与合计行）、打印标题行 `$1:$2` 与单页宽适配均一致；混合文本 `甲公司 ABC 001号` 字符级双字体精确呈现中文微软雅黑、西文及数字 Times New Roman；将 `C4` 从 60 改为 80 并执行整簿重算后，实得小计 `120`、总计 `220`、差额 `20`、变动率 `0.2`、占比 `0.545454545454545`；`保真样本.xlsx` 超 15 位金额 `1234567890123456.0001` 完整保持文本不截断。测试用 Excel 进程已完全关闭。
 5. **主程序帮助复核与残余未验证范围**：已复跑本机便携版超级小账套 2.2.0 `--cli --help`，退出码 0、返回 `ok=True`。仍未验证项如实保留：本机未安装 WPS Office（未验证）、无获准真实客户账套联调（取数与混合请求采用合成响应验证，生产默认走 512 行分页不落盘临时 CSV）、未做实体纸张打印及独立模型盲测。
 

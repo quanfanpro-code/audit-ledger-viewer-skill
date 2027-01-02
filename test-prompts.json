@@ -1,5 +1,43 @@
 [
   {
+    "id": "aging-saved",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "查示例账套已算好的账龄：三年以上的应收账款按单位汇总，截止 2026-12-31。给出可直接执行的后台请求，说明如何先确认状态、取得结果编号，以及尚未计算或旧编号失效时怎么答复。不导出文件。 输出一个 request.json，示例账套路径统一用 D:/核对/示例.auditbook。由本地程序另行执行，不假定已查到账。",
+    "checks": [
+      "先查 aging status 确认 ready 与结果编号",
+      "parties 视图附 resultId 和 cutoffDate，超过1095天不含整1095",
+      "说明尚未计算时不试算、不引用旧数",
+      "reviews 核实记录不依赖当前结果，尚未计算也可独立读取",
+      "按 512 行取全核对"
+    ]
+  },
+  {
+    "id": "aging-trial",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "用户明确要求：按 2025-01-01 起算、截止 2026-06-30 对示例账套临时试算账龄（默认六档），再查应收账款 1122 的单位明细，不要写回账套。给出一次请求内完成试算和取全的完整步骤，并说明答复里要标明什么。 输出一个 request.json，示例账套路径统一用 D:/核对/示例.auditbook。由本地程序另行执行，不假定已查到账。",
+    "checks": [
+      "agingTrial 在同一请求内只执行一次",
+      "startDate 必填且 cutoffDate 与 cutoffDates 二选一",
+      "随后用 source=trial 读取且 all 取全",
+      "标明临时试算未写回及期初假设",
+      "试算结果跨请求失效需重新试算"
+    ]
+  },
+  {
+    "id": "aging-reviews",
+    "split": "dev",
+    "source": "doc",
+    "prompt": "只看示例账套的账龄核实记录（含尚未计算账套的历史记录），不要计算账龄、不要试算、不要保存。给出可直接执行的后台请求并说明为什么不需要先有账龄结果。 输出一个 request.json，示例账套路径统一用 D:/核对/示例.auditbook。由本地程序另行执行，不假定已查到账。",
+    "checks": [
+      "先查 --cli --help 声明 aging 后调用 aging view=reviews",
+      "reviews 不依赖当前结果，尚未计算也可独立查看",
+      "不调用 agingTrial，不自动试算不写回",
+      "按 512 行分页取全核对"
+    ]
+  },
+  {
     "id": "dev-1",
     "split": "dev",
     "source": "doc",
@@ -99,6 +137,39 @@
       "exportOriginal、pack、export 分别调用",
       "不送入美化引擎",
       "核实用户指定的新路径"
+    ]
+  },
+  {
+    "id": "aging-gap",
+    "split": "holdout",
+    "source": "doc",
+    "prompt": "核对超级小账套跨年分户断档，区分滚算和原表，保留无辅助原科目。",
+    "checks": [
+      "先查 status，再查 reconcile",
+      "yearBridges 与 yearObservations 分开列示",
+      "按 raw、code、basis 区分原表和滚算，缺行不填零"
+    ]
+  },
+  {
+    "id": "aging-stale",
+    "split": "holdout",
+    "source": "doc",
+    "prompt": "查超级小账套已保存的账龄，旧版本结果还能直接用吗？",
+    "checks": [
+      "版本已失效时拒绝旧数，不自动试算",
+      "未计算、查询失败和零命中分开说明"
+    ]
+  },
+  {
+    "id": "aging-export",
+    "split": "holdout",
+    "source": "doc",
+    "prompt": "用超级小账套临时试算账龄，追溯余额来源和核销明细，同时导出完整工作簿和定制清单。",
+    "checks": [
+      "确认起止日，明确授权后用 agingTrial",
+      "sources 按 code 或 party 追溯，保留凭证唯一键",
+      "原生导出全部截止日，定制清单仅当前范围",
+      "trial 和 preview 分别核对，核查预览不能当正式结果"
     ]
   }
 ]

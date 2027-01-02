@@ -22,10 +22,15 @@ from zipfile import ZIP_DEFLATED, BadZipFile, LargeZipFile, ZipFile
 数字类型 = {'amount', 'quantity', 'price', 'ratio'}
 日期格式, 整数格式 = 169, 170
 十进制 = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?')
-只读操作 = set('query reports reportsMultiYear previewMapping finance explain pairs pairGroups '
+只读操作 = set('query aging agingTrial reports reportsMultiYear previewMapping finance explain pairs pairGroups '
              'auditOverview auditPage auditMembers originalRows source benford months '
              'partyCrossSummary balanceAuxChildren auxDirectory voucherAt voucherNav candidates '
              'voucherCatalog original history accountNames multiDimAccounts'.split())
+账龄视图 = set('subjects parties sources reconcile reviews opening'.split())
+账龄结果视图 = set('subjects parties sources reconcile'.split())
+账龄字段 = set('view source resultId startDate cutoffDate limitsDays includeBills subjectScope '
+             'code party partyName codeName band direction side olderThanDays search index all full'.split())
+账龄试算字段 = set('startDate cutoffDate cutoffDates limitsDays includeBills subjectScope'.split())
 
 
 class 核对错误(ValueError):
@@ -172,6 +177,9 @@ def _检查并收集(req):
             for step in s['steps']:
                 字段(step, 'op', 'a')
                 要求(step['op'] in 只读操作 and isinstance(step.get('a', {}), dict), '只允许查账步骤')
+                if step['op'] in ('aging', 'agingTrial'):
+                    allowed = 账龄字段 if step['op'] == 'aging' else 账龄试算字段
+                    要求(set(step.get('a', {})) <= allowed, '账龄参数不支持')
             if s['scope'] == 'selection':
                 要求(isinstance(s.get('rects'),list) and s['rects'], '缺少选区')
             else:
@@ -533,7 +541,7 @@ def _布局(sh, cols, rows, caption, notes, taken, source=None):
 def _核对行(s, names):
     meta = s['meta']
     amounts = s.get('totals',[])
-    if s['state']=='ok' and s['read']==1 and not amounts:
+    if s['state']=='ok' and s['read']==1 and not amounts and not s.get('核实记录'):
         amounts = [c['label']+'='+str(v) for c,v in zip(s['columns'],s['rows'][0])
                    if c['type']=='amount' and isinstance(v,Decimal)]
     known = s['expected'] is not None and s['read'] is not None
@@ -1233,7 +1241,16 @@ def _取数(exe, book, steps):
     result = books[0]
     for step,item in zip(steps,result.get('results',[])):
         if item.get('op')!=step['op'] or item.get('ok') is not True:
-            raise 核对错误(step['op']+' 步骤失败',step['op'])
+            reason = step['op']+' 步骤失败'
+            if step['op']=='aging' and item.get('op')=='aging':
+                err = str(item.get('error',''))
+                if '版本已过期' in err:
+                    reason += '，账龄结果版本已失效，请在桌面重新计算'
+                elif '尚未计算' in err:
+                    reason += '，当前账套尚未计算账龄'
+                elif '已失效' in err or '结果编号' in err:
+                    reason += '，结果已失效或编号不符，请重新查询状态'
+            raise 核对错误(reason,step['op'])
     要求(not code and obj.get('ok') is True and result.get('ok') is True,'账套查询未成功')
     要求(len(result['results'])==len(steps),'步骤缺失')
     return [item['data'] for item in result['results']]
@@ -1279,11 +1296,484 @@ def _结果列(table):
     return cols
 
 
-def 读取来源(exe: Path, src: dict, help_data: dict) -> dict:
+原账附项 = ('subjectStart','subjectCutoff','partyCutoff','yearBridges','yearObservations',
+          'startGaps','startDetails','cutoffDetails','blockers','notes','accounts','offsets','reclass')
+
+
+def _原账附表(table):
+    # 只整理主程序给出的明细。缺行保留空值，明确的零按金额写入。
+    for key in 原账附项:
+        要求(table.get(key) is None or isinstance(table[key],list),'原账核对明细格式错误')
+    def 明细(key):
+        return table.get(key) or []
+    def 标记(v):
+        要求(type(v) is bool,'原账依据标记无效')
+        return '是' if v else '否'
+    controls = [[label,x['raw'],x['code'],x['basis'],标记(x['top']),x['control'],x['parts'],x['gap']]
+                for k,label in [('subjectStart','起算日'),('subjectCutoff','截止日')] for x in 明细(k)]
+    years = [[x['raw'],x['unit'],str(x['year']),x['previous'],x['opening'],x['gap'],x['status'],标记(x['blocking'])]
+             for k in ('yearBridges','yearObservations') for x in 明细(k)]
+    remarks = [[label,'',s,None] for k,label in [('startDetails','起算日明细'),('cutoffDetails','截止日明细'),
+               ('blockers','阻断原因'),('notes','核对说明')] for s in 明细(k)]
+    remarks.extend(['起算日缺口',x['code'],'缺少依据' if x['unknown'] else '',None if x['unknown'] else x['gap']]
+                   for x in 明细('startGaps'))
+    yield '原账科目核对','时点 原科目编码 归集科目编码 依据 顶级控制 控制数 分户合计 差额',controls
+    yield '跨年分户核对','原科目编码 往来单位 年度 上年末 本年初 差额 状态 是否阻断',years
+    yield '原账核对说明','类别 科目编码 内容 差额',remarks
+    yield '原账分户缺口','原科目编码 归集科目编码 往来单位 截止日日末账面 截止日账龄结果 差额',[
+        [x[k] for k in ('raw','code','unit','eod','aged','gap')] for x in 明细('partyCutoff')]
+    yield '原账勾稽','科目编码 科目名称 往来单位 方向 期初余额 借方合计 贷方合计 验证期末 引擎期末 相符',[
+        [x[k] for k in ('code','name','unit','dir','opening','debit','credit','expect','closing')]+[标记(x['ok'])]
+        for x in 明细('accounts')]
+    # 两组底层记录按万分之一元返回，转为元展示。
+    for key,title,labels,names,amounts in [
+        ('offsets','对抵记录','往来组合 单位 资产侧余额 负债侧余额 对抵金额 净额',('pair','unit'),('asset','liability','offset','net')),
+        ('reclass','重分类记录','单位 原科目 转入科目 原余额 金额',('unit','from_subject','to_subject'),('from_balance','amount'))]:
+        yield title,labels,[[x[k] for k in names]+[Decimal(x[k]).scaleb(-4) for k in amounts] for x in 明细(key)]
+
+
+def _账龄列(table):
+    # 分档列名是动态的，静态金额列清单覆盖不到，必须由返回结果声明列型。
+    labels = table.get('cols')
+    keys = table.get('colKeys')
+    要求(isinstance(labels,list) and 0 < len(labels) <= 16384 and
+       all(非空(x) for x in labels),'账龄列名缺失或无效')
+    要求(isinstance(keys,list) and len(keys)==len(labels) and
+       all(非空(k) for k in keys) and len(set(keys))==len(keys),
+       '账龄列键缺失、重复或与列名不符')
+    types = table.get('colTypes')
+    要求(isinstance(types,dict) and set(types)==set(keys) and
+       all(t in 文本类型 | 数字类型 for t in types.values()),'账龄表须声明受支持的列类型')
+    return [dict(key=k,label=l,type=types[k]) for k,l in zip(keys,labels)]
+
+
+def _账龄表头(table, view):
+    cols = _账龄列(table)
+    keys = table['colKeys']
+    types = table['colTypes']
+    totals = table.get('totals')
+    要求(isinstance(totals,dict) and set(totals) <= set(keys),'合计列不属于本表')
+    for k,v in totals.items():
+        要求(types[k]=='amount','只有金额列可核对合计')
+        要求(v is None or isinstance(v,str) and 十进制.fullmatch(v),'账龄合计格式无效')
+    amount = {k for k in keys if types[k]=='amount'}
+    if view=='reconcile':
+        amount.discard('control')
+    if view == 'reviews':
+        要求(not totals or amount == set(totals),'核实记录旧版合计列不完整')
+        if 'pendingAmount' in table:
+            v = table['pendingAmount']
+            要求(isinstance(v,str) and 十进制.fullmatch(v),'待核实金额格式无效')
+    else:
+        要求(amount <= set(totals),'账龄金额列缺少合计')
+    count = table.get('count')
+    要求(type(count) is int and count >= 0,'账龄总数无效')
+    return cols,count
+
+
+def _账龄合计(rec,colKeys,table):
+    totals = table.get('totals')
+    要求(isinstance(totals,dict) and set(totals) <= set(colKeys),'合计列不属于本表')
+    out = []
+    for k,v in totals.items():
+        j = colKeys.index(k)
+        col = rec['columns'][j]
+        要求(col['type']=='amount','只有金额列可核对合计')
+        if v is None:
+            out.append(col['label']+'=未知')
+            continue
+        with localcontext() as ctx:
+            ctx.prec = _运算精度(rec['rows'])
+            total = sum((r[j] for r in rec['rows'] if r[j] not in ('',None)),Decimal(0))
+        要求(total==Decimal(str(v)),'账龄合计与主程序不符')
+        out.append(col['label']+'='+str(total))
+    # 旧版有合计时仍逐列核验，但待核实与判断记录不能混算。
+    return [] if table.get('view') == 'reviews' else out
+
+
+def _账龄行(table, width):
+    raw = table.get('rows')
+    要求(isinstance(raw,list),'账龄结果缺少行数组')
+    rows,ids,vouchers,kinds,seen = [],[],[],[],set()
+    for row in raw:
+        要求(isinstance(row,dict),'账龄明细行须为对象')
+        rid = row.get('rowId')
+        要求(非空(rid) and rid not in seen,'行标识缺失或重复')
+        seen.add(rid)
+        cells = row.get('cells')
+        要求(isinstance(cells,list) and len(cells)==width,'返回明细列数不符')
+        for v in cells:
+            要求(v is None or isinstance(v,str) or type(v) in (int,Decimal),'明细单元格类型不符')
+        kind = row.get('rowKind')
+        要求(kind is None or 非空(kind),'行类型无效')
+        voucher = row.get('voucherKey')
+        要求(voucher is None or isinstance(voucher,str),'凭证标识无效')
+        rows.append(list(cells)); ids.append(rid); vouchers.append(voucher); kinds.append(kind)
+    return rows,ids,vouchers,kinds
+
+
+def _账龄记录(src,info,meta,table,cols,rows,ids,vouchers,kinds,stage):
+    for row in rows:
+        要求(len(row)==len(cols),'返回明细列数不符')
+        for j,v in enumerate(row):
+            if cols[j]['type'] in ('text','date') and type(v) in (int,Decimal):
+                row[j] = str(v)
+    if table.get('view') == 'sources':
+        # 主程序仅在行对象上给出凭证唯一键；来源表必须逐行原样保留，跨月重号不合并。
+        要求('voucherKey' not in {c['key'] for c in cols},'来源表列键重复')
+        要求(len(vouchers) == len(rows) and all(isinstance(v,str) for v in vouchers),
+             '余额来源缺少凭证唯一键')
+        cols.append(dict(key='voucherKey',label='凭证唯一键',type='code'))
+        rows = [row + [v] for row,v in zip(rows,vouchers,strict=True)]
+    meta['trace'] += '，仅导出当前范围'
+    if table.get('view') == 'reviews' and 'pendingAmount' in table:
+        meta['trace'] += f"，待核实金额 {table['pendingAmount']} 元"
+    if table.get('staleResult') is True:
+        meta['trace'] += '，旧结果已失效，仅列历史记录'
+    rec = 规范直传(dict(id=src['id'],type='inline',meta=meta,columns=cols,rows=rows))
+    if table.get('view')=='reconcile':
+        rec['附表'] = list(_原账附表(table))
+    if table.get('view') == 'reviews':
+        rec['核实记录'] = True
+        if 'pendingAmount' in table:
+            rec['pendingAmount'] = table['pendingAmount']
+    rec['totals'] = _账龄合计(rec,table['colKeys'],table)
+    rec.update(type='cli',stage=stage,rowIds=ids,vouchers=vouchers,rowKinds=kinds,check=meta['trace'])
+    return rec
+
+
+def _有效日期(v):
+    if not isinstance(v,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',v):
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def _校验账龄上限(v, name='limitsDays'):
+    要求(isinstance(v,list), f'{name} 必须为天数数组')
+    prev = 0
+    for day in v:
+        要求(type(day) is int and 1 <= day <= 36500, f'{name} 上限须为 1 到 36500 的整数天数')
+        要求(day > prev, f'{name} 上限必须严格递增且不重复')
+        prev = day
+
+
+def _校验账龄读取类型(args):
+    要求(args.get('view') in 账龄视图,'账龄视图不支持')
+    if 'source' in args:
+        要求(args['source'] in ('saved','trial'),'账龄来源 source 只能为 saved 或 trial')
+    if 'resultId' in args:
+        要求(非空(args['resultId']),'结果编号 resultId 不得为空')
+    for key in ('startDate','cutoffDate'):
+        if key in args:
+            要求(_有效日期(args[key]),f'{key} 须为有效 YYYY-MM-DD 日期')
+    if 'startDate' in args and 'cutoffDate' in args:
+        要求(_有效日期(args['startDate']) <= _有效日期(args['cutoffDate']),'起算日不能晚于截止日')
+    if 'limitsDays' in args:
+        _校验账龄上限(args['limitsDays'])
+    if 'includeBills' in args:
+        要求(type(args['includeBills']) is bool,'票据开关 includeBills 必须为布尔值')
+    if 'subjectScope' in args:
+        要求(isinstance(args['subjectScope'],list),'subjectScope 必须为数组')
+    for key in ('code','party','partyName','codeName','search'):
+        if key in args:
+            要求(isinstance(args[key],str),f'{key} 必须为字符串')
+    if 'band' in args:
+        要求(type(args['band']) is int and args['band'] >= -2,'档位 band 必须为 -2、-1 或非负整数')
+    if 'direction' in args:
+        要求(isinstance(args['direction'],str) and args['direction'] in ('','借','贷','debit','credit'),
+             '方向 direction 只能为空、借、贷、debit 或 credit')
+    if 'side' in args:
+        要求(isinstance(args['side'],str) and args['side'] in ('','借','贷'),'方向 side 只能为空、借或贷')
+    if 'olderThanDays' in args:
+        要求(type(args['olderThanDays']) is int and args['olderThanDays'] >= 0,
+             '账龄筛选 olderThanDays 必须为非负整数天数')
+    if 'index' in args:
+        要求(type(args['index']) is int and args['index'] >= 0,'分页起始位置 index 必须为非负整数')
+    if 'all' in args:
+        要求(type(args['all']) is bool,'取全标记 all 必须为布尔值')
+    if 'full' in args:
+        要求(type(args['full']) is bool,'取全标记 full 必须为布尔值')
+
+
+def _校验试算步骤参数(args):
+    start = _有效日期(args.get('startDate'))
+    要求(start is not None,'临时试算须提供有效的 startDate（YYYY-MM-DD）')
+    single,listed = 'cutoffDate' in args,'cutoffDates' in args
+    要求(single != listed,'cutoffDate 与 cutoffDates 只能二选一')
+    if single:
+        要求(_有效日期(args['cutoffDate']),'cutoffDate 须为有效 YYYY-MM-DD 日期')
+        cutoffs = [args['cutoffDate']]
+    else:
+        raw = args['cutoffDates']
+        要求(isinstance(raw,list) and raw,'cutoffDates 必须为非空日期数组')
+        for d in raw:
+            要求(_有效日期(d),'cutoffDates 须为有效 YYYY-MM-DD 日期')
+        要求(len(set(raw))==len(raw),'cutoffDates 不得重复')
+        cutoffs = list(raw)
+    for d in cutoffs:
+        要求(start <= _有效日期(d),'起算日不能晚于截止日')
+    if 'limitsDays' in args:
+        _校验账龄上限(args['limitsDays'])
+    if 'includeBills' in args:
+        要求(type(args['includeBills']) is bool,'票据开关 includeBills 必须为布尔值')
+    if 'subjectScope' in args:
+        要求(isinstance(args['subjectScope'],list),'subjectScope 必须为数组')
+
+
+def _校验已保存读取参数(args):
+    要求('all' not in args and 'full' not in args,'已保存结果由脚本逐页核对取全')
+    要求(args.get('index',0)==0,'起始页须为 0，由脚本负责翻页')
+    if args.get('view') in 账龄结果视图:
+        要求(非空(args.get('resultId')) and 非空(args.get('cutoffDate')),
+             '须提供结果编号和截止日，程序复核后再给数')
+
+
+def _校验试算读取参数(args,trial):
+    要求(args.get('source')=='trial','试算读取须引用 source=trial')
+    要求('resultId' not in args,'试算读取不指定结果编号 resultId')
+    要求('full' not in args,'试算取全请使用 all')
+    要求(args.get('all') is True,'试算取全须在同一请求内一次完成，避免重复试算')
+    要求(args.get('index',0)==0,'试算取全不指定分页起点')
+    if 'startDate' in args:
+        要求(args['startDate']==trial['startDate'],'试算读取起算日与试算请求不一致')
+    cutoffs = list(trial['cutoffDates']) if 'cutoffDates' in trial else [trial['cutoffDate']]
+    if args.get('view') in 账龄结果视图 and len(cutoffs) > 1:
+        要求(非空(args.get('cutoffDate')),'本次试算包含多个截止日，读取时须指定 cutoffDate')
+    if 'cutoffDate' in args:
+        要求(args['cutoffDate'] in cutoffs,'读取截止日不在本次试算范围')
+
+
+def _试算截止日(args,trial):
+    cutoffs = list(trial['cutoffDates']) if 'cutoffDates' in trial else [trial['cutoffDate']]
+    return args.get('cutoffDate') or (cutoffs[0] if len(cutoffs)==1 else None)
+
+
+def _账龄元数据(table, view, trial_mode, args, trial):
+    要求(isinstance(table,dict),'账龄返回结构不符')
+    if 'view' in table:
+        要求(table['view']==view,'账龄返回视图与请求不符')
+    cols,count = _账龄表头(table,view)
+    rid = table.get('resultId')
+    if table.get('staleResult') is True:
+        要求(view=='reviews' and not trial_mode and not args.get('resultId') and not rid and count>0,
+           '旧账龄结果已失效，请在桌面重新计算，不能作为零条待核实')
+    if view in 账龄结果视图 or trial_mode:
+        要求(非空(rid),'缺少结果编号')
+    else:
+        要求(rid is None or isinstance(rid,str),'结果编号格式无效')
+    start = None
+    if trial_mode:
+        sv = trial['startDate']
+        if view in 账龄结果视图:
+            要求(table.get('trial') is True,'试算结果缺少试算标记')
+            要求(type(table.get('preview')) is bool,'试算结果缺少预览标记')
+            要求(table.get('startDate')==sv,'返回起算日与试算请求不符')
+            要求(table.get('cutoffDate')==_试算截止日(args,trial),'返回截止日与试算请求不符')
+            start = sv
+        elif view in ('opening','reviews'):
+            label = '试算期初结果' if view=='opening' else '试算核实结果'
+            要求(table.get('trial') is True,f'{label}缺少试算标记')
+            要求(type(table.get('preview')) is bool,f'{label}缺少预览标记')
+            要求(table.get('startDate')==sv,'返回起算日与试算请求不符')
+            start = sv
+    else:
+        if view in 账龄结果视图:
+            要求(table.get('trial') is False,'已保存结果不得带试算标记')
+            要求(type(table.get('preview')) is bool,'缺少预览标记')
+            要求(table.get('cutoffDate')==args.get('cutoffDate'),'返回截止日与请求不一致')
+            要求(rid==args.get('resultId'),'返回结果编号与请求不一致')
+            if 'startDate' in args:
+                要求(table.get('startDate')==args['startDate'],'返回起算日与请求不一致')
+                start = args['startDate']
+            elif 'startDate' in table:
+                要求(_有效日期(table.get('startDate')),'返回起算日格式无效')
+                start = table['startDate']
+        else:
+            if 'trial' in table:
+                要求(table['trial'] is False,'已保存结果不得带试算标记')
+            if 'preview' in table:
+                要求(type(table['preview']) is bool,'预览标记格式无效')
+            if 非空(args.get('resultId')):
+                要求(rid==args['resultId'],'返回结果编号与请求不一致')
+            elif view=='opening':
+                # 未显式指定编号的期初预览不挂已存结果编号，避免归到不同口径的结果。
+                rid = None
+            elif not 非空(rid):
+                rid = None
+            if view=='opening':
+                if 'startDate' in args:
+                    要求(table.get('startDate')==args['startDate'],'返回起算日与请求不一致')
+                    start = args['startDate']
+                else:
+                    要求(_有效日期(table.get('startDate')),'返回起算日格式无效')
+                    start = table['startDate']
+    if 'total' in table:
+        要求(type(table['total']) is int and table['total']==count,'账龄总数不一致')
+    sig = (table.get('cols'),table.get('colKeys'),table.get('colTypes'),table.get('totals'),
+           table.get('count'),table.get('resultId'),table.get('startDate'),table.get('cutoffDate'),
+           table.get('preview'),table.get('trial'),table.get('limitsDays'),table.get('bandLabels'),
+           table.get('staleResult'),table.get('controls'),table.get('gaps'),table.get('pendingAmount'),
+           *(table.get(k) for k in 原账附项))
+    return dict(cols=cols,count=count,resultId=rid,start=start,preview=table.get('preview'),sig=sig)
+
+
+def _账龄页面一致(page, first, view, trial_mode, args, trial, meta_t):
+    meta_p = _账龄元数据(page,view,trial_mode,args,trial)
+    要求(meta_p['sig']==meta_t['sig'],'分页列名、列键、列型、合计、编号、日期或标记变化')
+    return meta_p
+
+
+def _账龄口径(info):
+    org = info.get('org') if isinstance(info.get('org'),str) else ''
+    name = info.get('book') if isinstance(info.get('book'),str) else ''
+    return org.strip() or '未填写单位',name.strip() or '未填写账簿'
+
+
+def _读取账龄(exe: Path, src: dict, trial) -> dict:
+    要求(src['scope']=='result','账龄取数范围与操作不符')
+    book,steps = src['book'],src['steps']
+    args = dict(steps[-1].get('a',{}))
+    if args.get('source')=='trial':
+        return _读取账龄试算(exe,src,trial,args)
+    view = args['view']
+    要求(view!='status','账龄状态无明细可导出')
+    base = [dict(op='info'),*steps]
+    first = _取数(exe,book,base)
+    info,table = first[0],first[-1]
+    meta_t = _账龄元数据(table,view,False,args,None)
+    cols,resultId,count = meta_t['cols'],meta_t['resultId'],meta_t['count']
+    offsets = 分页偏移(count)
+    rows,ids,vouchers,kinds = [],[],[],[]
+    if offsets:
+        pages = [steps[-1] | dict(a=args | dict(index=i)) for i in offsets]
+        data = _取数(exe,book,[dict(op='info'),*steps[:-1],*pages])
+        要求(data[0]==info and data[len(steps)]==table,'两次查询结果或口径发生变化')
+        for pos,page in zip(offsets,data[len(steps):],strict=True):
+            meta_p = _账龄页面一致(page,meta_t,view,False,args,None,meta_t)
+            idx = page.get('index')
+            要求(type(idx) is int and idx==pos,'分页起始位置不符')
+            page_rows = page.get('rows')
+            要求(isinstance(page_rows,list) and len(page_rows)==min(512,count-pos),'分页行数不符')
+            if 'returned' in page:
+                要求(type(page['returned']) is int and page['returned']==len(page_rows),'分页返回数不符')
+            要求(page.get('hasMore') is (pos+len(page_rows)<count),'翻页标记不符')
+        rows,ids,vouchers,kinds = _账龄行(dict(rows=[r for p in data[len(steps):] for r in p['rows']]),len(cols))
+    else:
+        要求(isinstance(table.get('rows'),list) and not table['rows'],'零行结果存在多余明细')
+        要求(table.get('index')==0 and table.get('hasMore') is False,'零行分页标记不符')
+    start = meta_t['start']
+    if view in 账龄结果视图:
+        cutoff = args['cutoffDate']
+        period = f"{start}—{cutoff}" if start else f"截止日 {cutoff}"
+        flags = f"试算标记：否，预览标记：{'是' if meta_t['preview'] else '否'}"
+        label = f"结果编号 {resultId}"
+    elif view=='opening':
+        period = f"起算日 {start}"
+        flags = ''
+        label = (f"结果编号 {resultId}" if 非空(args.get('resultId'))
+                 else '期初预览，不引用已存结果编号')
+    else:
+        s0,e0 = info.get('start'),info.get('end')
+        period = f"{s0}—{e0}" if s0 not in (None,'') and e0 not in (None,'') else '全部期间'
+        flags = ''
+        label = f"结果编号 {resultId}" if resultId else (
+            '独立核实记录' if table.get('staleResult') else '独立核实记录，结果编号 尚未计算')
+    tail = f"，{flags}" if flags else ''
+    if not flags and resultId and table.get('trial') is False and type(meta_t['preview']) is bool:
+        tail = f"，试算标记：否，预览标记：{'是' if meta_t['preview'] else '否'}"
+    org,book_name = _账龄口径(info)
+    meta = dict(org=org,book=book_name,period=period,
+                unit=src['unit'],basis=src['basis'],
+                filter=json.dumps(args,ensure_ascii=False,separators=(',',':')))
+    meta['trace'] = f"账龄{view}，{label}，共 {count} 行，核对 {len(offsets)} 页{tail}"
+    return _账龄记录(src,info,meta,table,cols,rows,ids,vouchers,kinds,'aging')
+
+
+def _读取账龄试算(exe: Path, src: dict, trial, args: dict) -> dict:
+    要求(trial is not None,'试算来源须先在同一组步骤中执行 agingTrial')
+    要求(src['scope']=='result','账龄取数范围与操作不符')
+    view = args['view']
+    要求(view!='status','账龄状态无明细可导出')
+    data = _取数(exe,src['book'],[dict(op='info'),*src['steps']])
+    要求(len(data)>=3 and isinstance(data[1],dict),'试算步骤返回结构不符')
+    info,summary,table = data[0],data[1],data[-1]
+    return _核对试算表(src,trial,info,summary,table)
+
+
+def _核对试算表(src,trial,info,summary,table):
+    args = src['steps'][-1]['a']
+    view = args['view']
+    meta_t = _账龄元数据(table,view,True,args,trial)
+    cols,resultId,count = meta_t['cols'],meta_t['resultId'],meta_t['count']
+    要求(非空(summary.get('resultId')),'试算摘要缺少结果编号')
+    要求(resultId==summary['resultId'],'试算结果编号与试算步骤不一致')
+    要求(summary.get('startDate')==trial['startDate'],'试算摘要起算日不符')
+    if 'trial' in summary:
+        要求(summary['trial'] is True,'试算摘要标记不符')
+    for key in ('limitsDays','includeBills','subjectScope'):
+        if key in trial and key in summary:
+            要求(summary[key]==trial[key],'试算摘要规则不符')
+    if 'limitsDays' in table and 'limitsDays' in summary:
+        要求(table['limitsDays']==summary['limitsDays'],'试算分档与摘要不一致')
+    dates = trial.get('cutoffDates') or [trial['cutoffDate']]
+    if 'cutoffDates' in summary or 'cutoffDate' in summary:
+        要求((summary.get('cutoffDates') or [summary.get('cutoffDate')])==dates,'试算截止日与摘要不符')
+    flag = summary
+    if len(dates)>1 and args.get('cutoffDate') and 'sections' in summary:
+        flag = next((s for s in summary['sections'] if s.get('cutoffDate')==args['cutoffDate']),{})
+        要求('preview' in flag,'试算分段缺少预览标记')
+    if 'preview' in flag:
+        要求(flag['preview'] is meta_t['preview'],'试算预览与所选截止日不一致')
+    idx = table.get('index')
+    要求(type(idx) is int and idx==0,'试算取全起始位置不符')
+    要求(table.get('hasMore') is False,'试算取全翻页标记不符')
+    rows,ids,vouchers,kinds = _账龄行(table,len(cols))
+    要求(len(rows)==count,'试算返回行数与总数不符')
+    pages = table.get('pages')
+    要求(isinstance(pages,list),'试算取全缺少 512 行分组信息')
+    pos = 0
+    for p in pages:
+        要求(isinstance(p,dict) and p.get('index')==pos and type(p.get('returned')) is int
+           and p['returned']==min(512,count-pos) and p['returned']>0,'试算 512 行分组不符')
+        pos += p['returned']
+    要求(pos==count,'试算分组总数不符')
+    if 'returned' in table:
+        要求(type(table['returned']) is int and table['returned']==len(rows),'试算返回数不符')
+    start = trial['startDate']
+    if view in 账龄结果视图:
+        selected = _试算截止日(args,trial)
+        period = f"{start}—{selected}"
+    elif view=='opening':
+        period = f"起算日 {start}"
+    else:
+        s0,e0 = info.get('start'),info.get('end')
+        period = f"{s0}—{e0}" if s0 not in (None,'') and e0 not in (None,'') else '全部期间'
+    if view in 账龄结果视图 or view in ('opening','reviews'):
+        flags = f"试算标记：是，预览标记：{'是' if meta_t['preview'] else '否'}"
+    else:
+        flags = ''
+    tail = f"，{flags}" if flags else ''
+    org,book_name = _账龄口径(info)
+    meta = dict(org=org,book=book_name,period=period,
+                unit=src['unit'],basis=src['basis'],
+                filter=json.dumps(args,ensure_ascii=False,separators=(',',':')))
+    meta['trace'] = f"账龄{view}临时试算，未写回，试算编号 {resultId}，共 {count} 行{tail}"
+    return _账龄记录(src,info,meta,table,cols,rows,ids,vouchers,kinds,'agingTrial')
+
+
+def _检查取数步骤(src,help_data):
     steps,scope,book = src['steps'],src['scope'],src['book']
+    trial = None
+    agingFields = set(help_data.get('agingFields') or 账龄字段)
+    trialFields = set(help_data.get('agingTrialFields') or 账龄试算字段)
     for step in steps:
         op = step['op']
         # 逐项核对当前版本帮助，禁止调用方自行追加导出步骤。
+        if op in ('aging','agingTrial'):
+            要求(op in help_data['ops'],'当前程序未提供账龄功能，请使用超级小账套 2.3.0 及以上版本')
         要求(op in 只读操作 and op in help_data['ops'],'主程序不支持该操作')
         if op=='query':
             query = step['a']['q']
@@ -1291,8 +1781,41 @@ def 读取来源(exe: Path, src: dict, help_data: dict) -> dict:
                '查询页面或条件不支持')
             if query['page']=='凭证' or scope=='voucher':
                 要求(query['page']=='凭证' and 非空(query.get('voucher')),'须提供完整凭证唯一标识')
+        elif op in ('aging','agingTrial'):
+            args = step.get('a',{})
+            allowed = trialFields if op=='agingTrial' else agingFields
+            要求(isinstance(args,dict) and args.keys() <= allowed,'账龄参数不支持')
+            要求(not {'from','to'} & args.keys(),'账龄按日传参，不使用年月字段')
+            if op=='agingTrial':
+                _校验试算步骤参数(args)
+                要求(trial is None,'试算只能执行一次')
+                trial = args
+            else:
+                _校验账龄读取类型(args)
+                if args.get('source')=='trial':
+                    要求(trial is not None,'试算来源须先在同一组步骤中执行 agingTrial')
     op = steps[-1]['op']
+    if op=='aging':
+        args = steps[-1].get('a',{})
+        if args.get('source')=='trial':
+            要求(len(steps)==2 and steps[0]['op']=='agingTrial',
+               '试算来源须在同一组步骤内先执行一次 agingTrial 再读取')
+            _校验试算读取参数(args,trial)
+        else:
+            要求(len(steps)==1,'普通查账不得夹带账龄试算或多余账龄步骤')
+            _校验已保存读取参数(args)
+        要求(scope=='result','账龄取数范围与操作不符')
+        return trial
+    要求(op!='agingTrial','试算结果须用账龄视图读取')
+    要求(not any(s['op'] in ('aging','agingTrial') for s in steps),'普通查账不得夹带账龄步骤')
     要求(op=='query' or scope=='result','取数范围与操作不符')
+
+def 读取来源(exe: Path, src: dict, help_data: dict) -> dict:
+    trial = _检查取数步骤(src,help_data)
+    steps,scope,book = src['steps'],src['scope'],src['book']
+    op = steps[-1]['op']
+    if op=='aging':
+        return _读取账龄(exe,src,trial)
     args = steps[-1].get('a',{})
     filters = args['q'] if op=='query' else args
     prefix = [dict(op='info'),*steps]
@@ -1378,6 +1901,13 @@ def _收集(req, direct):
     records = []
     help_data = None
     failure = None
+    # 同一账套同一组条件只试算一次，六种视图共用同一个结果编号。
+    groups,cache = {},{}
+    for src in req['sources']:
+        if src['type']=='cli' and src['steps'][0]['op']=='agingTrial':
+            key = (src['book'],json.dumps(src['steps'][0],sort_keys=True,default=str))
+            groups.setdefault(key,[]).append(src)
+    by_id = {s['id']:group for group in groups.values() if len(group)>1 for s in group}
     for src in req['sources']:
         if src['type']=='inline':
             records.append(direct[src['id']])
@@ -1388,7 +1918,24 @@ def _收集(req, direct):
                 raise 核对错误(failure)
             if help_data is None:
                 help_data = 检查程序(exe)
-            rec = 读取来源(exe,src,help_data)
+            group = by_id.get(src['id'])
+            if not group:
+                rec = 读取来源(exe,src,help_data)
+            else:
+                if src['id'] not in cache:
+                    try:
+                        for item in group:
+                            _检查取数步骤(item,help_data)
+                        steps = [dict(op='info'),src['steps'][0],*(s['steps'][-1] for s in group)]
+                        info,summary,*tables = _取数(exe,src['book'],steps)
+                        for item,table in zip(group,tables,strict=True):
+                            cache[item['id']] = (info,summary,table)
+                    except (ValueError,OSError,KeyError,TypeError,IndexError,ArithmeticError,AttributeError) as exc:
+                        cache.update({s['id']:exc for s in group})
+                data = cache[src['id']]
+                if isinstance(data,Exception):
+                    raise data
+                rec = _核对试算表(src,src['steps'][0]['a'],*data)
         except (ValueError, OSError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc,核对错误) else '程序不可用或返回结构不符'
             if help_data is None:
@@ -1451,6 +1998,22 @@ def 执行导出(req: dict) -> dict:
         stage = 'write'
         tick = perf_counter_ns()
         req,records = _展开选区(req,records)
+        extra = []
+        sheets = list(req['sheets'])
+        for rec in records:
+            for name,labels,rows in rec.get('附表',[]):
+                if not rows:
+                    continue
+                sid = rec['id']+'#'+name
+                要求(all(s['id']!=sid for s in records),'核对附表编号冲突')
+                cols = [dict(key=k,label=k,type='code' if '编码' in k else 'text' if k in
+                    '时点 依据 顶级控制 往来单位 年度 状态 是否阻断 类别 内容 科目名称 方向 相符 往来组合 单位 原科目 转入科目'.split()
+                    else 'amount') for k in labels.split()]
+                part = 规范直传(dict(id=sid,type='inline',meta=rec['meta'],columns=cols,rows=rows))
+                extra.append(part | dict(type='cli',stage=rec['stage'],check=rec['check']))
+                sheets.append(dict(name=name,kind='detail',sources=[sid]))
+        records = records + extra
+        req = req | dict(sheets=sheets)
         plan = 规划工作簿(req,records)
         result['items'] = plan['items']
         if plan['sheets']:

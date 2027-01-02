@@ -1,7 +1,7 @@
 ﻿# 超级小账套只读查账技能｜Excel 输出引擎需求
 
 **日期** 2027-01-01　　**状态** 阶段 1 需求已整理，待 CHECKPOINT 1 确认  
-**适用仓库** `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill`
+**适用仓库** `audit-ledger-viewer-skill`
 
 ## 一、背景与问题
 
@@ -124,9 +124,9 @@
 
 **核实日期** 2027-01-01。以下区分现有能力、文件规范和本次新增要求。
 
-- 仓库基线为 `cc826a4`。核对了 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\SKILL.md`、`D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\README.md` 和 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\references\操作说明.md`。现有规则明确 512 行分页、筛选导出、万分之一元、逐账状态及只读回读。主程序批量分析导出不等于集团跨账套汇总。
-- `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\test-prompts.json` 和 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill\trigger-tests.json` 提供 848 行取全、红字 CSV、同号凭证定位和普通 Excel 排除等既有案例。它们用于回归对照，未证明新引擎达标。
-- `D:\BaiduSyncdisk\workbuddy skills\excel-master\scripts\make_excel.py` 的 `deep-navy` 主题提供表头、合计、数据与公式配色，另参考列宽估算、冻结与隐藏网格线。该脚本默认水蓝、使用 Arial 及第三方库。本需求选深海蓝作为默认，另定双字体、浅灰细边框、筛选及打印要求，只参考视觉效果。
+- 仓库基线为 `cc826a4`。核对了 `SKILL.md`、`README.md` 和 `references\操作说明.md`。现有规则明确 512 行分页、筛选导出、万分之一元、逐账状态及只读回读。主程序批量分析导出不等于集团跨账套汇总。
+- `test-prompts.json` 和 `trigger-tests.json` 提供 848 行取全、红字 CSV、同号凭证定位和普通 Excel 排除等既有案例。它们用于回归对照，未证明新引擎达标。
+- `excel-master\scripts\make_excel.py` 的 `deep-navy` 主题提供表头、合计、数据与公式配色，另参考列宽估算、冻结与隐藏网格线。该脚本默认水蓝、使用 Arial 及第三方库。本需求选深海蓝作为默认，另定双字体、浅灰细边框、筛选及打印要求，只参考视觉效果。
 - [微软 Excel 规格与限制](https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3)列明每张表最多 1,048,576 行、数字精度 15 位。自动拆表及超限转文本是本项目的保真处理要求。
 - 微软的 [SpreadsheetML 文档结构](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document)、[字符串与字符级格式](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-the-shared-string-table)和[打开时完整重算属性](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.calculationproperties.fullcalculationonload?view=openxml-3.0.1)分别说明文件部件关系、文本分段格式及重算标记。双端实际显示效果仍需实测。
 - Python 3.14 官方文档说明 [zipfile](https://docs.python.org/3.14/library/zipfile.html) 可读写 ZIP 包，[decimal](https://docs.python.org/3.14/library/decimal.html) 支持十进制运算。本机已核实原生 Python 3.14.11。各档速度为本次需求目标，尚无新引擎实测成绩。

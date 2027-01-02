@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- 仅在 `D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill` 内开发。以下仓库相对路径均以此为根。主程序源码、用户原账和桌面设置均不改。遵守只读、客户数据不外传及不落明细中间文件的要求。
-- 先按 requirement-workflow 阶段 4 顺序读 test-driven-development.md、writing-good-tests.md、ponytail.md、karpathy-guidelines.md，检查工作区与分支授权。修改既有文件前核实编码，备份到 `C:\Users\27651\BackUp\` 下按项目名和时间命名的新目录，按相对路径保留原文件名，逐件核验 SHA-256。保持 BOM 及换行风格。严禁覆盖用户目标或自行删除文件。Git 提交、推送留在阶段 6。
+- 仅在 `audit-ledger-viewer-skill` 内开发。以下仓库相对路径均以此为根。主程序源码、用户原账和桌面设置均不改。遵守只读、客户数据不外传及不落明细中间文件的要求。
+- 先按 requirement-workflow 阶段 4 顺序读 test-driven-development.md、writing-good-tests.md、ponytail.md、karpathy-guidelines.md，检查工作区与分支授权。修改既有文件前核实编码，备份到 `%USERPROFILE%\BackUp\` 下按项目名和时间命名的新目录，按相对路径保留原文件名，逐件核验 SHA-256。保持 BOM 及换行风格。严禁覆盖用户目标或自行删除文件。Git 提交、推送留在阶段 6。
 - 只查数、只列目录和只给请求不生成工作簿。原表导出、账套副本和用户指定的原始 CSV 仍交主程序。普通 Excel 美化、写账、同表多区块和多层合并表头均排除。
 - 纯 inline 不依赖 exe。任何 cli 来源都要求顶层 exe，主程序 ≥ 2.2.0，版本不明不启动。每页最多 512 行，操作按实际帮助与仓库操作说明核实。原值不经 float，空、零、缺数、零命中和失败分开。
 - 每表最多 1,048,576 行、16,384 列。超过 15 位有效数字转超限保真文本且说明影响。千分位金额至少两位，按全列实际非零位扩至三或四位。不得跨级、重复或擅自抵销。
@@ -37,10 +37,10 @@
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-Set-Location -LiteralPath 'D:\BaiduSyncdisk\workbuddy skills\audit-ledger-viewer-skill'
-Get-Item -LiteralPath 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe'
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -V
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试*.py' -v
+# 在 audit-ledger-viewer-skill 仓库根目录执行
+Get-Command python.exe
+& 'python.exe' -B -X utf8 -V
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试*.py' -v
 ```
 
 **统一测试约定**。发现命令将 tests 加入导入路径。测试模块使用 `import unittest`、`from unittest.mock import patch`、`from pathlib import Path`、`from decimal import Decimal`、`from 样本 import 请求`。断言片段写在 `unittest.TestCase` 的 `test_` 方法内，首轮缺失入口的断言置于导入之前。生产模块在方法内用 `from scripts import 查账表格导出 as 引擎` 导入。首轮模块未创建时先在测试方法中用 `self.assertTrue(Path("scripts/查账表格导出.py").is_file())` 检查入口，确认该断言失败后创建空模块，再确认真实行为测试未通过。断言代码中的 self 是当前测试实例，最小实现片段中的局部变量在相应函数内赋值。不能将命令拼错、编码异常或未发现测试当作有效失败。
@@ -97,7 +97,7 @@ with self.assertRaisesRegex(ValueError, "exe"):
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试契约.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试契约.py' -v
 ```
 
 - [ ] **1.4 最小实现。** 解析只读 UTF-8 请求，拒绝重复对象键、非有限常量和未知字段。校验版本、目标、来源类型互斥、唯一 id、工作表引用、single 与 compare 授权范围。纯直传不触碰 exe，含 cli 时才要求绝对路径。按以下关键判断实现。
@@ -135,7 +135,7 @@ self.assertEqual(引擎.分段行数(1048574, 2, 1), [1048573, 1])
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试规划.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试规划.py' -v
 ```
 
 - [ ] **2.3 最小实现。** 先排除无效来源，按设计 7.2 生成 ok、partial、empty 或 error。后两者无输出表。标题、副标题、口径行、表头逐行计数，按可用位置放明细，最后再定小计和注释。简单续表切分函数主体如下。
@@ -189,7 +189,7 @@ self.assertEqual(path.read_bytes(), old)
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试写入.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试写入.py' -v
 ```
 
 - [ ] **3.3 最小实现。** 在内存中创建缓冲区（io.BytesIO），按设计 5.2 生成内容类型、入口、工作簿及关系、主题、样式和每张 sheet。用 ZIP_DEFLATED 级别 1，按部件关闭写入流，每批约 256 KiB。大部件按需开启 ZIP64。压缩包关闭后使用下列独占方式传送，已存在的目标绝不替换。
@@ -234,7 +234,7 @@ self.assertEqual(before, path.read_bytes())
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试回读.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试回读.py' -v
 ```
 
 - [ ] **4.3 最小实现。** 只读打开 ZIP，完整读取并核验 CRC，核对部件、重复项、关系、前缀、样式及外部引用。用 Expat 事件按行解码，合并分段，处理稀疏格和 XML 转义。禁用外部实体。按原行位置比较源记录，不用写入器生成预期 XML。字段级差异先报告坐标，再复核总行数、顺序摘要、金额和范围。读取比较的核心断言如下。
@@ -278,7 +278,7 @@ self.assertEqual([i["state"] for i in result["items"]], ["ok", "failed"])
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试取数.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试取数.py' -v
 ```
 
 - [ ] **5.3 最小实现。** 先从 Windows 文件版本资源核实版本，低于 2.2.0 或未知不启动。只对有 cli 的请求读取一次帮助，校验 ok、版本、只读操作与查询字段。用参数列表和 UTF-8 管道，无 shell 和界面。按下式取偏移，拒绝负数。
@@ -319,7 +319,7 @@ self.assertEqual((len(src["rows"]), len(src["columns"])), (1000, 10))
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试性能.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试性能.py' -v
 ```
 
 - [ ] **6.3 最小实现。** 用下列判定处理三档样本。其他临界点记录实测值，不套用未经批准的新时限。
@@ -337,7 +337,7 @@ def 判定耗时(n: int, ms: float) -> str:
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -c "import runpy; runpy.run_path(r'tests\基准验收.py', run_name='__main__')"
+& 'python.exe' -B -X utf8 -c "import runpy; runpy.run_path(r'tests\基准验收.py', run_name='__main__')"
 ```
 
 - [ ] **6.6 对照结果。** 1,000、10,000、100,000 行各预热一次、正式五次，列每次、中位数、最大值及十万行达到 5 秒的次数。每次均需符合相应上限。另测 999、1,000、9,999、10,000、10,001、50,000、100,000 行，同一批记录在测试中切换分段和纯主题比较，生产请求不开放开关。调整阈值后重测相邻三点和全部三档，CSV 条件保持不变。若超时，分段定位并重测，保留不达标记录。
@@ -368,7 +368,7 @@ self.assertTrue({"dev-1","dev-2","hold-1","hold-2","excel-inline",
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
-& 'C:\Users\27651\AppData\Local\Programs\Python\Python314\python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试技能.py' -v
+& 'python.exe' -B -X utf8 -m unittest discover -s .\tests -p '测试技能.py' -v
 ```
 
 - [ ] **7.3 最小修订。** 先核验备份。保留技能原触发范围和主程序只读规则。写清“查完账后已整理成表，优先 inline，未取数时用 cli，两类来源可同簿。明确要 Excel 时自动美化，只查询或只给请求时不生成文件。”区分主程序自身三个另存操作和技能本地生成工作簿，原表、账套副本、原始 CSV 不二次处理。保留单账独立和明确授权后跨账合并的例外。
